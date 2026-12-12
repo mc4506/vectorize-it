@@ -25,6 +25,7 @@ Input: PNG, TIFF (including 1-bit and 16-bit), JPEG, BMP, or a PDF (first page, 
 
 | Stage | Purpose |
 |---|---|
+| Enlarge (auto for small images) | Images under 1600 px are traced from a smoothly enlarged (2–4×), re-sharpened copy, so lines only a pixel or two apart stay separate and edges are placed to a fraction of a pixel. Results are mapped back to the original's pixels. |
 | Sharpen (optional) | Unsharp mask on the original before thresholding. Restores edge contrast lost to scanner blur, so faint lines survive and closely spaced parallel lines (double walls, window frames) stay apart. Off by default. |
 | Text (OCR) | Reads labels, dimensions and notes at any orientation, fits each box to its glyphs, and removes those glyphs from the linework (lines passing under the text are kept). See below. |
 | Threshold | Otsu (default), adaptive (for uneven lighting or yellowed paper), or manual. Detects negatives automatically. |
@@ -114,6 +115,10 @@ SVG coordinates match the paper: y points down, origin at the top-left of the sh
 
 ## Tuning tips
 
+- **Small or low-resolution image (under ~1600 px, e.g. a web image or screenshot)?** Leave
+  *Enlarge before tracing* on *Auto*, or pick 3–4× yourself. If closely spaced double lines
+  (window frames, railings) still merge, set *Close gaps* to 0. Rescanning at 300–400 DPI beats
+  any enlargement.
 - **Soft or faint scan (photocopy, low-res, or out of focus)?** Turn on *Sharpen original*: start
   around amount 1.5, with the radius about equal to the scan's blur (1–3 px at 300 DPI). Check the
   **Sharpened** view; too much exaggerates paper grain, so raise *Remove specks under* to compensate.

@@ -25,7 +25,7 @@ import io
 import math
 import time
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import cv2
 import numpy as np
@@ -44,6 +44,10 @@ Image.MAX_IMAGE_PIXELS = 500_000_000  # large-format scans are legitimately huge
 
 @dataclass
 class Settings:
+    # trace a smoothly enlarged copy of the image: low-resolution drawings with lines only a
+    # pixel or two apart separate cleanly. "auto" enlarges small images (see enlarge_factor).
+    # All pixel settings stay in the original image's pixels.
+    enlarge: str = "auto"  # "auto" | "1" (off) | "2" | "3" | "4"
     sharpen_amount: float = 0.0  # unsharp-mask strength applied before thresholding; 0 = off
     sharpen_radius_px: float = 2.0  # blur radius (sigma) of the unsharp mask; ~ the scan's blur
     threshold: str = "auto"  # "auto" (Otsu) | "adaptive" | "manual"
@@ -1070,7 +1074,84 @@ def extend_free_ends(c: _Chain, deg: dict[int, int]):
 # --------------------------------------------------------------------------- driver
 
 
+ENLARGE_AUTO_BELOW = 1600  # "auto" enlarges images whose long side is shorter than this...
+ENLARGE_AUTO_TARGET = 3000  # ...to about this long side
+ENLARGE_MAX_SIDE = 9000  # never enlarge beyond this (memory and time)
+
+
+def enlarge_factor(shape: tuple[int, int], s: Settings) -> int:
+    long_side = max(shape[:2])
+    if s.enlarge == "auto":
+        f = math.ceil(ENLARGE_AUTO_TARGET / long_side) if long_side < ENLARGE_AUTO_BELOW else 1
+    else:
+        try:
+            f = int(float(s.enlarge))
+        except ValueError:
+            f = 1
+    f = max(1, min(f, 4, ENLARGE_MAX_SIDE // max(long_side, 1)))
+    return f
+
+
+def enlarge(gray: np.ndarray, f: int) -> np.ndarray:
+    """Smoothly enlarge by `f`, then re-sharpen at the scale of one original pixel so a
+    one-pixel gap between two lines becomes a clear gap rather than a grey smear."""
+    H, W = gray.shape
+    big = cv2.resize(gray, (W * f, H * f), interpolation=cv2.INTER_LANCZOS4)
+    blur = cv2.GaussianBlur(big, (0, 0), 0.7 * f)
+    return cv2.addWeighted(big, 2.5, blur, -1.5, 0)
+
+
+def _scaled_settings(s: Settings, f: int) -> Settings:
+    """Settings in the enlarged image's pixels. Close gaps is left alone: it bridges breaks
+    of a pixel or so in the enlarged image; scaling it would re-merge the closely spaced lines
+    that enlarging is meant to separate."""
+    return replace(
+        s,
+        sharpen_radius_px=s.sharpen_radius_px * f,
+        despeckle_px=int(round(s.despeckle_px * f * f)),
+        prune_px=s.prune_px * f,
+        simplify_px=s.simplify_px * f,
+        min_length_px=s.min_length_px * f,
+        bridge_gaps_px=s.bridge_gaps_px * f,
+        curve_tolerance_px=s.curve_tolerance_px * f,
+    )
+
+
 def vectorize(gray: np.ndarray, s: Settings, texts: list[TextItem] | None = None) -> Result:
+    """Vectorize `gray`, enlarging it first if the settings ask for (or "auto" picks) that.
+    The result is always in the original image's pixel coordinates."""
+    f = enlarge_factor(gray.shape, s)
+    if f == 1:
+        r = _vectorize(gray, s, texts, 1)
+        r.stats["enlarge"] = 1
+        return r
+    H, W = gray.shape
+    big = enlarge(gray, f)
+    # pixel centres: x_big = (x + 0.5) * f - 0.5
+    up = lambda q: (np.asarray(q, np.float64) + 0.5) * f - 0.5  # noqa: E731
+    down = lambda q: (np.asarray(q, np.float64) + 0.5) / f - 0.5  # noqa: E731
+    texts = [TextItem(t.text, up(t.quad), t.confidence) for t in (texts or [])]
+    r = _vectorize(big, _scaled_settings(s, f), texts, f)
+    for p in r.paths:
+        p.points = down(p.points)
+        p.width /= f
+        for c in p.curves.values():
+            if isinstance(c, cv.Arc):
+                c.center, c.radius = down(c.center), c.radius / f
+            else:
+                c.fit = down(c.fit)
+        if p.circle is not None:
+            p.circle = (down(p.circle[0]), p.circle[1] / f)
+    for t in r.texts:
+        t.quad = down(t.quad)
+    r.width, r.height = W, H
+    r.stats["thin_width_px"] = round(r.stats["thin_width_px"] / f, 1)
+    r.stats["enlarge"] = f
+    return r
+
+
+def _vectorize(gray: np.ndarray, s: Settings, texts: list[TextItem] | None, px: int) -> Result:
+    """The pipeline proper. `px` is how many working pixels make one original pixel."""
     """`texts` are OCR results for `gray` (see ocr.run_ocr); they are filtered by confidence,
     fitted to the glyph ink, optionally removed from the linework, and returned in Result."""
     t0 = time.perf_counter()
@@ -1105,9 +1186,9 @@ def vectorize(gray: np.ndarray, s: Settings, texts: list[TextItem] | None = None
     ref = _ref_width([e.width for e in edges], [e.length for e in edges])
 
     def weight_of(w: float) -> str:
-        if w >= 3 and w >= s.heavy_ratio * ref:
+        if w >= 3 * px and w >= s.heavy_ratio * ref:
             return "heavy"
-        if w >= 3 and w >= s.medium_ratio * ref:
+        if w >= 3 * px and w >= s.medium_ratio * ref:
             return "medium"
         return "thin"
 

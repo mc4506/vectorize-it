@@ -151,6 +151,10 @@
 <script>
 // ------------------------------------------------------------------ settings schema
 const SCHEMA = [
+  ["Resolution", [
+    { k: "enlarge", label: "Enlarge before tracing", type: "select", opts: [["auto", "Auto"], ["1", "Off"], ["2", "2×"], ["3", "3×"], ["4", "4×"]] },
+    { type: "hint", text: "Traces a smoothly enlarged, re-sharpened copy of the image, so lines only a pixel or two apart (double window frames, railings) stay separate and edges are placed more precisely. Auto enlarges images under 1600 px to about 3000 px. Output size and all px settings stay in the original image's pixels; tracing takes longer." },
+  ]],
   ["Sharpen original", [
     { k: "sharpen_amount", label: "Amount", type: "range", min: 0, max: 4, step: 0.1, fmt: v => v == 0 ? "Off" : v },
     { k: "sharpen_radius_px", label: "Radius", unit: "px", type: "range", min: 0.5, max: 6, step: 0.25 },
@@ -164,6 +168,7 @@ const SCHEMA = [
   ["Cleanup", [
     { k: "despeckle_px", label: "Remove specks under", unit: "px²", type: "range", min: 0, max: 400, step: 2 },
     { k: "close_gaps_px", label: "Close gaps", unit: "px", type: "range", min: 0, max: 6, step: 1 },
+    { type: "hint", text: "If the image is enlarged, Close gaps works in enlarged pixels (finer steps). Set it to 0 if closely spaced lines still merge.", when: s => s.enlarge !== "1" },
     { k: "prune_px", label: "Remove spurs under", unit: "px", type: "range", min: 0, max: 40, step: 1 },
   ]],
   ["Tracing", [
@@ -414,6 +419,7 @@ function showStats() {
     ${s.arcs + s.circles + s.splines ? `<b>${s.arcs}</b> arc${s.arcs === 1 ? "" : "s"} · <b>${s.circles}</b> circle${s.circles === 1 ? "" : "s"} · <b>${s.splines}</b> spline${s.splines === 1 ? "" : "s"}<br>` : ""}
     <b>${s.weights.thin}</b> thin · <b>${s.weights.medium}</b> medium · <b>${s.weights.heavy}</b> heavy<br>
     Typical thin line <b>${(s.thin_width_px / output.dpi * (output.units === "mm" ? 25.4 : 1)).toFixed(output.units === "mm" ? 2 : 3)} ${output.units}</b> (${s.thin_width_px} px)<br>
+    ${s.enlarge > 1 ? `Traced at <b>${s.enlarge}×</b> (${(image.width * s.enlarge).toLocaleString()} × ${(image.height * s.enlarge).toLocaleString()} px)<br>` : ""}
     Scan skew <b>${(-last.skew_deg).toFixed(2)}°</b>${settings.deskew ? " (corrected)" : ""}<br>
     Output size <b>${fmt(W)} × ${fmt(H)} ${u}</b><br>
     <b>${s.texts}</b> text item${s.texts === 1 ? "" : "s"} recognized<br>
