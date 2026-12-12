@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vectorize-it</title>
+<style>
+  :root {
+    --bg: #f4f4f2; --panel: #ffffff; --line: #e2e2de; --text: #1d1d1b; --muted: #6b6b66;
+    --accent: #1f5fd1; --heavy: #c8322b; --medium: #e08a00; --thin: #1f5fd1; --radius: 8px;
+    font-family: ui-sans-serif, -apple-system, "SF Pro Text", "Segoe UI", sans-serif;
+    font-size: 13px; color: var(--text);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); }
+  body { display: grid; grid-template-rows: 48px 1fr; grid-template-columns: 300px 1fr; }
+
+  header {
+    grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 0 14px;
+    background: var(--panel); border-bottom: 1px solid var(--line);
+  }
+  header h1 { font-size: 14px; font-weight: 650; margin: 0 8px 0 0; letter-spacing: -0.01em; }
+  #filename { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 30vw; }
+  .spacer { flex: 1; }
+
+  button, .btn {
+    font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text);
+    border-radius: 6px; padding: 6px 12px; cursor: pointer; white-space: nowrap;
+  }
+  button:hover:not(:disabled) { border-color: #c9c9c4; background: #fafaf8; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover:not(:disabled) { background: #1a52b5; }
+
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; border-right: 1px solid var(--line); padding: 6px 10px; }
+  .seg button:last-child { border-right: 0; }
+  .seg button.on { background: #eaf0fb; color: var(--accent); font-weight: 600; }
+
+  aside { background: var(--panel); border-right: 1px solid var(--line); overflow-y: auto; padding: 4px 0 16px; }
+  fieldset { border: 0; border-bottom: 1px solid var(--line); margin: 0; padding: 12px 16px 14px; }
+  legend { float: left; width: 100%; padding: 0; margin-bottom: 8px; font-size: 11px; font-weight: 650;
+           text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 8px; margin: 9px 0; clear: both; }
+  .row label { color: var(--text); }
+  .row .val { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 36px; text-align: right; }
+  .row input[type=range] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); margin: 0; }
+  .row select, .row input[type=number] {
+    font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 5px; background: #fff; width: 120px;
+  }
+  .row.check { grid-template-columns: auto 1fr; }
+  .row.check input { accent-color: var(--accent); margin: 0; }
+  fieldset > .hint { clear: both; margin: 2px 0 0; }
+  .hint { color: var(--muted); font-size: 12px; line-height: 1.45; margin: 4px 0 0; }
+  .scale { display: inline-flex; align-items: center; gap: 4px; }
+  .scale input { width: 80px !important; }
+  .downloads { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+
+  #stats { padding: 12px 16px; color: var(--muted); line-height: 1.7; font-variant-numeric: tabular-nums; }
+  #stats b { color: var(--text); font-weight: 600; }
+
+  main { position: relative; overflow: hidden; background:
+    repeating-conic-gradient(#ecece8 0% 25%, #f4f4f2 0% 50%) 0 0 / 20px 20px; }
+  #view { width: 100%; height: 100%; display: block; cursor: grab; user-select: none; }
+  #view.dragging { cursor: grabbing; }
+  #vec path { fill: none; vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
+  #thin { stroke: var(--thin); stroke-width: 1.5; }
+  #medium { stroke: var(--medium); stroke-width: 2; }
+  #heavy { stroke: var(--heavy); stroke-width: 2.75; }
+  #nodes { stroke: #1d8a3a; stroke-width: 5; }
+
+  #texts polygon { fill: rgba(122, 61, 184, .08); stroke: #7a3db8; stroke-width: 1; vector-effect: non-scaling-stroke; cursor: pointer; }
+  #texts polygon.hl { fill: rgba(122, 61, 184, .28); }
+  #texts text { fill: #7a3db8; font-family: Helvetica, Arial, sans-serif; pointer-events: none; }
+  #textlist { padding: 4px 16px 12px; }
+  #textlist .t { display: grid; grid-template-columns: 1fr auto auto; gap: 6px; align-items: center; margin: 5px 0; }
+  #textlist input { font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 5px; min-width: 0; }
+  #textlist input.edited { border-color: #7a3db8; background: #f6f0fc; }
+  #textlist .t.deleted input { text-decoration: line-through; color: var(--muted); background: #f4f4f2; }
+  #textlist .conf { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  #textlist button { padding: 2px 7px; font-size: 12px; }
+  #textlist h3 { font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 10px 0 4px; }
+  #drop {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column;
+    gap: 10px; color: var(--muted); text-align: center; pointer-events: none;
+  }
+  #drop .box { border: 2px dashed #c9c9c4; border-radius: 14px; padding: 40px 56px; background: rgba(255,255,255,.7); }
+  #drop strong { display: block; color: var(--text); font-size: 15px; margin-bottom: 4px; }
+  main.over #drop .box { border-color: var(--accent); background: #eaf0fb; }
+  #busy {
+    position: absolute; top: 12px; right: 12px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 20px; padding: 5px 12px; color: var(--muted); display: none;
+  }
+  #busy.on { display: block; }
+  #error { position: absolute; bottom: 12px; left: 12px; right: 12px; background: #fdecea; color: #8a1c15;
+           border: 1px solid #f3c1bc; border-radius: var(--radius); padding: 8px 12px; display: none; }
+  .legend { position: absolute; bottom: 12px; right: 12px; background: var(--panel); border: 1px solid var(--line);
+            border-radius: var(--radius); padding: 6px 10px; color: var(--muted); display: flex; gap: 12px; }
+  .legend i { display: inline-block; width: 14px; height: 3px; vertical-align: middle; margin-right: 5px; border-radius: 2px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>vectorize-it</h1>
+  <button id="open" class="primary">Open scan…</button>
+  <span id="filename"></span>
+  <span class="spacer"></span>
+  <div class="seg" id="modes">
+    <button data-mode="original">Original</button>
+    <button data-mode="sharpened" title="The image after sharpening, before thresholding">Sharpened</button>
+    <button data-mode="cleaned">Cleaned</button>
+    <button data-mode="overlay" class="on">Overlay</button>
+    <button data-mode="vector">Vector</button>
+  </div>
+  <label style="display:flex;gap:5px;align-items:center;color:var(--muted)">
+    <input type="checkbox" id="shownodes" style="accent-color:var(--accent)"> Nodes
+  </label>
+  <label style="display:flex;gap:5px;align-items:center;color:var(--muted)">
+    <input type="checkbox" id="showtext" checked style="accent-color:var(--accent)"> Text
+  </label>
+  <button id="fit" title="Fit to window (double-click)">Fit</button>
+  <input type="file" id="file" accept="image/*,.tif,.tiff,.pdf" hidden>
+</header>
+
+<aside>
+  <form id="settings" autocomplete="off"></form>
+  <div id="stats"></div>
+  <div id="textlist"></div>
+</aside>
+
+<main id="main">
+  <svg id="view" xmlns="http://www.w3.org/2000/svg">
+    <rect id="paper" fill="#fff"/>
+    <image id="orig" preserveAspectRatio="none"/>
+    <image id="sharpened" preserveAspectRatio="none"/>
+    <image id="cleaned" preserveAspectRatio="none"/>
+    <g id="vec"><path id="thin"/><path id="medium"/><path id="heavy"/><path id="nodes"/></g>
+    <g id="texts"></g>
+  </svg>
+  <div id="drop"><div class="box"><strong>Drop a scanned drawing here</strong>
+    PNG, TIFF, JPEG, BMP, or PDF (first page)</div></div>
+  <div id="busy">Vectorizing…</div>
+  <div id="error"></div>
+  <div class="legend" id="legend" hidden><span><i style="background:var(--thin)"></i>Thin</span>
+    <span><i style="background:var(--medium)"></i>Medium</span>
+    <span><i style="background:var(--heavy)"></i>Heavy</span>
+    <span><i style="background:#7a3db8"></i>Text</span></div>
+</main>
+
+<script>
+// ------------------------------------------------------------------ settings schema
+const SCHEMA = [
+  ["Sharpen original", [
+    { k: "sharpen_amount", label: "Amount", type: "range", min: 0, max: 4, step: 0.1, fmt: v => v == 0 ? "Off" : v },
+    { k: "sharpen_radius_px", label: "Radius", unit: "px", type: "range", min: 0.5, max: 6, step: 0.25 },
+    { type: "hint", text: "Restores crispness to soft or faint scans so thin lines survive and close parallel lines stay apart. Set the radius to roughly the blur of the scan. Check the <b>Sharpened</b> view: too much exaggerates paper grain." },
+  ]],
+  ["Threshold", [
+    { k: "threshold", label: "Method", type: "select", opts: [["auto", "Auto (Otsu)"], ["adaptive", "Adaptive (uneven paper)"], ["manual", "Manual"]] },
+    { k: "manual_threshold", label: "Ink darker than", type: "range", min: 1, max: 254, step: 1, when: s => s.threshold === "manual" },
+    { k: "invert", label: "Light lines on dark", type: "select", opts: [["auto", "Auto-detect"], ["no", "No"], ["yes", "Yes"]] },
+  ]],
+  ["Cleanup", [
+    { k: "despeckle_px", label: "Remove specks under", unit: "px²", type: "range", min: 0, max: 400, step: 2 },
+    { k: "close_gaps_px", label: "Close gaps", unit: "px", type: "range", min: 0, max: 6, step: 1 },
+    { k: "prune_px", label: "Remove spurs under", unit: "px", type: "range", min: 0, max: 40, step: 1 },
+  ]],
+  ["Tracing", [
+    { k: "simplify_px", label: "Simplify tolerance", unit: "px", type: "range", min: 0.3, max: 6, step: 0.1 },
+    { k: "min_length_px", label: "Drop fragments under", unit: "px", type: "range", min: 0, max: 80, step: 1 },
+  ]],
+  ["Curves", [
+    { k: "curve_fit", label: "Fit curves", type: "select", opts: [["off", "Off (straight segments)"], ["arcs", "Arcs & circles"], ["arcs_splines", "Arcs, circles & splines"]] },
+    { k: "curve_tolerance_px", label: "Curve tolerance", unit: "px", type: "range", min: 0.5, max: 5, step: 0.1, when: s => s.curve_fit !== "off" },
+    { type: "hint", text: "Door swings, round columns and curved walls become true ARC / CIRCLE entities. Splines are used only for freeform curves (ovals, landscaping) that arcs don't describe well. A curve must stay within the tolerance of the traced line, which is widened automatically for thick strokes.", when: s => s.curve_fit !== "off" },
+  ]],
+  ["Geometry", [
+    { k: "square_up", label: "Square up angles", type: "check" },
+    { k: "snap_tolerance_deg", label: "Snap tolerance", unit: "°", type: "range", min: 0.5, max: 15, step: 0.5, when: s => s.square_up },
+    { k: "snap_45", label: "Also snap 45° lines", type: "check", when: s => s.square_up },
+    { k: "deskew", label: "Straighten skewed scan", type: "check" },
+    { k: "extend_ends", label: "Extend line ends to stroke tip", type: "check" },
+  ]],
+  ["Text (OCR)", [
+    { k: "ocr_enabled", label: "Recognize text", type: "check" },
+    { k: "ocr_engine", label: "Engine", type: "select", opts: () => ENGINE_OPTS, when: s => s.ocr_enabled },
+    { k: "ocr_min_confidence", label: "Min. confidence", type: "range", min: 0.1, max: 1, step: 0.05, when: s => s.ocr_enabled },
+    { k: "ocr_remove_text", label: "Remove lettering from linework", type: "check", when: s => s.ocr_enabled },
+    { type: "hint", text: "Recognized text is exported as real text (DXF layer TEXT). Fix mistakes in the list below the stats before downloading.", when: s => s.ocr_enabled },
+  ]],
+  ["Line weights", [
+    { k: "medium_ratio", label: "Medium if wider than", unit: "× thin", type: "range", min: 1.1, max: 5, step: 0.1 },
+    { k: "heavy_ratio", label: "Heavy if wider than", unit: "× thin", type: "range", min: 1.2, max: 8, step: 0.1 },
+    { type: "hint", text: "Widths are compared with the drawing's typical thin line. Set Medium above Heavy to use only two weights. DXF layers: VECTOR-THIN 0.25 mm, VECTOR-MEDIUM 0.35 mm, VECTOR-HEAVY 0.50 mm." },
+  ]],
+];
+
+let settings = {};
+let ENGINE_OPTS = [["auto", "Auto"]];
+const ENGINE_NAMES = { vision: "Apple Vision", rapid: "RapidOCR" };
+let textEdits = {};        // TextItem.key -> corrected text ("" = deleted); survives re-runs
+let image = null;          // {id, width, height, dpi, name}
+let output = { dpi: 300, units: "mm", scale: 1 };
+const $ = id => document.getElementById(id);
+
+function buildForm() {
+  const form = $("settings");
+  form.innerHTML = "";
+  for (const [title, fields] of SCHEMA) {
+    const fs = document.createElement("fieldset");
+    fs.innerHTML = `<legend>${title}</legend>`;
+    for (const f of fields) {
+      if (f.when && !f.when(settings)) continue;
+      const row = document.createElement("div");
+      row.className = "row" + (f.type === "check" ? " check" : "");
+      const v = settings[f.k];
+      const show = x => f.fmt ? f.fmt(x) : x + (f.unit ? " " + f.unit : "");
+      if (f.type === "hint") {
+        row.className = "hint"; row.innerHTML = f.text;
+      } else if (f.type === "range") {
+        row.innerHTML = `<label for="f_${f.k}">${f.label}</label><span class="val" id="v_${f.k}">${show(v)}</span>
+          <input type="range" id="f_${f.k}" min="${f.min}" max="${f.max}" step="${f.step}" value="${v}">`;
+        const inp = row.querySelector("input");
+        inp.addEventListener("input", () => {
+          settings[f.k] = parseFloat(inp.value);
+          $("v_" + f.k).textContent = show(parseFloat(inp.value));
+          schedule();
+        });
+      } else if (f.type === "select") {
+        const opts = typeof f.opts === "function" ? f.opts() : f.opts;
+        row.innerHTML = `<label for="f_${f.k}">${f.label}</label><select id="f_${f.k}">${
+          opts.map(([val, txt]) => `<option value="${val}" ${val === v ? "selected" : ""}>${txt}</option>`).join("")}</select>`;
+        row.querySelector("select").addEventListener("change", e => { settings[f.k] = e.target.value; buildForm(); schedule(); });
+      } else if (f.type === "check") {
+        row.innerHTML = `<input type="checkbox" id="f_${f.k}" ${v ? "checked" : ""}><label for="f_${f.k}">${f.label}</label>`;
+        row.querySelector("input").addEventListener("change", e => { settings[f.k] = e.target.checked; buildForm(); schedule(); });
+      }
+      fs.appendChild(row);
+    }
+    form.appendChild(fs);
+  }
+
+  // output section
+  const fs = document.createElement("fieldset");
+  const dpiNote = image ? (image.dpi ? "read from file" : "not in file: set it") : "";
+  fs.innerHTML = `<legend>Output</legend>
+    <div class="row"><label for="o_dpi">Scan resolution (DPI)</label><input type="number" id="o_dpi" min="10" step="1" value="${output.dpi}"></div>
+    ${dpiNote ? `<p class="hint" style="margin-top:-4px">${dpiNote}</p>` : ""}
+    <div class="row"><label for="o_units">Units</label><select id="o_units">
+      <option value="mm" ${output.units === "mm" ? "selected" : ""}>Millimetres</option>
+      <option value="in" ${output.units === "in" ? "selected" : ""}>Inches</option></select></div>
+    <div class="row"><label for="o_scale">Drawing scale</label><span class="scale">1 : <input type="number" id="o_scale" min="1" step="1" value="${output.scale}"></span></div>
+    <p class="hint">At 1:1 the DXF matches the paper. Enter the drawing's scale (e.g. 1:100) to get real-world dimensions in CAD.</p>
+    <div class="downloads">
+      <button type="button" class="primary" id="dl_dxf" ${image ? "" : "disabled"}>Download DXF</button>
+      <button type="button" id="dl_pdf" ${image ? "" : "disabled"}>Download PDF</button>
+    </div>`;
+  form.appendChild(fs);
+  $("o_dpi").addEventListener("change", e => { output.dpi = parseFloat(e.target.value) || 300; showStats(); });
+  $("o_units").addEventListener("change", e => { output.units = e.target.value; showStats(); });
+  $("o_scale").addEventListener("change", e => { output.scale = parseFloat(e.target.value) || 1; showStats(); });
+  $("dl_dxf").addEventListener("click", () => download("dxf"));
+  $("dl_pdf").addEventListener("click", () => download("pdf"));
+}
+
+// ------------------------------------------------------------------ viewer
+const svg = $("view");
+let vb = { x: 0, y: 0, w: 1000, h: 1000 };
+function applyVB() { svg.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`); }
+function fit() {
+  if (!image) return;
+  const r = svg.getBoundingClientRect(), pad = 0.04;
+  const s = Math.max(image.width / r.width, image.height / r.height) * (1 + 2 * pad);
+  vb = { w: r.width * s, h: r.height * s, x: 0, y: 0 };
+  vb.x = (image.width - vb.w) / 2; vb.y = (image.height - vb.h) / 2;
+  applyVB();
+}
+svg.addEventListener("wheel", e => {
+  e.preventDefault();
+  const r = svg.getBoundingClientRect();
+  const k = Math.exp(e.deltaY * (e.ctrlKey ? 0.01 : 0.0015));
+  const px = vb.x + (e.clientX - r.left) / r.width * vb.w;
+  const py = vb.y + (e.clientY - r.top) / r.height * vb.h;
+  vb.w *= k; vb.h *= k;
+  vb.x = px - (px - vb.x) * k; vb.y = py - (py - vb.y) * k;
+  applyVB();
+}, { passive: false });
+let drag = null;
+svg.addEventListener("pointerdown", e => { drag = { x: e.clientX, y: e.clientY, vb: { ...vb } }; svg.setPointerCapture(e.pointerId); svg.classList.add("dragging"); });
+svg.addEventListener("pointermove", e => {
+  if (!drag) return;
+  const r = svg.getBoundingClientRect();
+  vb.x = drag.vb.x - (e.clientX - drag.x) / r.width * vb.w;
+  vb.y = drag.vb.y - (e.clientY - drag.y) / r.height * vb.h;
+  applyVB();
+});
+svg.addEventListener("pointerup", e => {
+  const moved = drag && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4;
+  drag = null; svg.classList.remove("dragging");
+  if (moved) return;
+  const hit = document.elementsFromPoint(e.clientX, e.clientY).find(el => el.dataset && el.dataset.key);
+  if (hit) focusText(hit.dataset.key);
+});
+svg.addEventListener("dblclick", fit);
+$("fit").addEventListener("click", fit);
+window.addEventListener("resize", fit);
+
+let mode = "overlay";
+function applyMode() {
+  document.querySelectorAll("#modes button").forEach(b => b.classList.toggle("on", b.dataset.mode === mode));
+  $("orig").style.opacity = mode === "overlay" ? 0.35 : 1;
+  const hasSharp = !!(last && last.sharpened_png);
+  // with sharpening off, the "sharpened" view is just the original
+  $("orig").style.display = (mode === "original" || mode === "overlay" || (mode === "sharpened" && !hasSharp)) ? "" : "none";
+  $("sharpened").style.display = mode === "sharpened" && hasSharp ? "" : "none";
+  $("cleaned").style.display = mode === "cleaned" ? "" : "none";
+  $("vec").style.display = (mode === "overlay" || mode === "vector") ? "" : "none";
+  $("nodes").style.display = $("shownodes").checked ? "" : "none";
+  $("texts").style.display = $("showtext").checked && mode !== "original" && mode !== "sharpened" ? "" : "none";
+}
+document.querySelectorAll("#modes button").forEach(b => b.addEventListener("click", () => { mode = b.dataset.mode; applyMode(); }));
+$("shownodes").addEventListener("change", applyMode);
+$("showtext").addEventListener("change", applyMode);
+
+// ------------------------------------------------------------------ server calls
+function showError(msg) { const el = $("error"); el.textContent = msg; el.style.display = msg ? "block" : "none"; }
+
+async function openFile(file) {
+  if (!file) return;
+  showError("");
+  $("busy").textContent = "Loading…"; $("busy").classList.add("on");
+  const fd = new FormData(); fd.append("file", file);
+  try {
+    const res = await fetch("/api/upload", { method: "POST", body: fd });
+    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+    image = await res.json();
+    output.dpi = image.dpi || 300;
+    $("filename").textContent = `${image.name} · ${image.width}×${image.height}px`;
+    for (const id of ["paper", "orig", "sharpened", "cleaned"]) {
+      const el = $(id);
+      el.setAttribute("width", image.width); el.setAttribute("height", image.height);
+    }
+    $("orig").setAttribute("href", `/api/image/${image.id}/original.png`);
+    $("cleaned").removeAttribute("href");
+    $("sharpened").removeAttribute("href");
+    last = null;
+    textEdits = {};
+    $("drop").style.display = "none";
+    $("legend").hidden = false;
+    buildForm(); fit(); applyMode();
+    await run();
+  } catch (err) {
+    showError(String(err.message || err));
+  } finally {
+    $("busy").classList.remove("on");
+  }
+}
+
+let timer = null, seq = 0, last = null;
+function schedule() { clearTimeout(timer); timer = setTimeout(run, 350); }
+
+async function run() {
+  if (!image) return;
+  const my = ++seq;
+  $("busy").textContent = "Vectorizing…"; $("busy").classList.add("on");
+  try {
+    const res = await fetch(`/api/image/${image.id}/vectorize`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ settings }),
+    });
+    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+    const data = await res.json();
+    if (my !== seq) return;              // a newer run superseded this one
+    showError("");
+    last = data;
+    const byWeight = { thin: [], medium: [], heavy: [] }, nodes = [];
+    for (const p of data.paths) {
+      const d = p.svg;  // server-built path data: lines, arcs and splines as Bezier curves
+      byWeight[p.weight].push(d);
+      for (const q of p.d) nodes.push(`M${q[0]} ${q[1]}l0 0`);
+    }
+    for (const w in byWeight) $(w).setAttribute("d", byWeight[w].join(""));
+    $("nodes").setAttribute("d", nodes.join(""));
+    $("cleaned").setAttribute("href", "data:image/png;base64," + data.cleaned_png);
+    if (data.sharpened_png) $("sharpened").setAttribute("href", "data:image/png;base64," + data.sharpened_png);
+    else $("sharpened").removeAttribute("href");
+    renderTexts();
+    applyMode();
+    showStats();
+    if (data.ocr_error) showError(data.ocr_error);
+  } catch (err) {
+    if (my === seq) showError(String(err.message || err));
+  } finally {
+    if (my === seq) $("busy").classList.remove("on");
+  }
+}
+
+function showStats() {
+  if (!last || !image) { $("stats").innerHTML = ""; return; }
+  const s = last.stats, f = (output.units === "mm" ? 25.4 : 1) / output.dpi * output.scale;
+  const W = image.width * f, H = image.height * f, u = output.units;
+  const fmt = v => v >= 1000 ? Math.round(v).toLocaleString() : v.toFixed(u === "mm" ? 0 : 2);
+  $("stats").innerHTML = `
+    <b>${s.paths.toLocaleString()}</b> polylines · <b>${s.vertices.toLocaleString()}</b> vertices<br>
+    ${s.arcs + s.circles + s.splines ? `<b>${s.arcs}</b> arc${s.arcs === 1 ? "" : "s"} · <b>${s.circles}</b> circle${s.circles === 1 ? "" : "s"} · <b>${s.splines}</b> spline${s.splines === 1 ? "" : "s"}<br>` : ""}
+    <b>${s.weights.thin}</b> thin · <b>${s.weights.medium}</b> medium · <b>${s.weights.heavy}</b> heavy<br>
+    Typical thin line <b>${(s.thin_width_px / output.dpi * (output.units === "mm" ? 25.4 : 1)).toFixed(output.units === "mm" ? 2 : 3)} ${output.units}</b> (${s.thin_width_px} px)<br>
+    Scan skew <b>${(-last.skew_deg).toFixed(2)}°</b>${settings.deskew ? " (corrected)" : ""}<br>
+    Output size <b>${fmt(W)} × ${fmt(H)} ${u}</b><br>
+    <b>${s.texts}</b> text item${s.texts === 1 ? "" : "s"} recognized<br>
+    Processed in <b>${s.seconds}s</b>`;
+}
+
+async function download(fmt) {
+  if (!image) return;
+  const btn = $("dl_" + fmt); btn.disabled = true;
+  try {
+    const res = await fetch(`/api/image/${image.id}/export`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ settings, format: fmt, dpi: output.dpi, units: output.units, scale: output.scale, text_edits: textEdits }),
+    });
+    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+    const blob = await res.blob();
+    const name = (res.headers.get("Content-Disposition") || "").match(/filename="(.+)"/)?.[1] || "drawing." + fmt;
+    const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: name });
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } catch (err) {
+    showError(String(err.message || err));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// ------------------------------------------------------------------ recognized text
+const NS = "http://www.w3.org/2000/svg";
+const esc = v => String(v).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const shown = t => (t.key in textEdits ? textEdits[t.key] : t.text);
+
+const _ctx = document.createElement("canvas").getContext("2d");
+function measure(str) { _ctx.font = "100px Helvetica, Arial, sans-serif"; return _ctx.measureText(str).width || 1; }
+
+function renderTexts(withList = true) {
+  const g = $("texts");
+  g.innerHTML = "";
+  const items = last ? last.texts : [];
+  for (const t of items) {
+    const txt = shown(t);
+    if (!txt) continue;                                   // deleted
+    const [tl, tr, br, bl] = t.quad;
+    const poly = document.createElementNS(NS, "polygon");
+    poly.setAttribute("points", t.quad.map(p => p.join(",")).join(" "));
+    poly.dataset.key = t.key;
+    const el = document.createElementNS(NS, "text");
+    const w = Math.hypot(br[0] - bl[0], br[1] - bl[1]);
+    el.setAttribute("transform", `translate(${bl[0]} ${bl[1]}) rotate(${t.angle})`);
+    el.setAttribute("font-size", t.height / 0.718);
+    // edited text keeps the scanned lettering's proportions (same stretch, new length)
+    el.setAttribute("textLength", txt === t.text ? w : w * measure(txt) / measure(t.text));
+    el.setAttribute("lengthAdjust", "spacingAndGlyphs");
+    el.textContent = txt;
+    g.append(poly, el);
+  }
+  if (withList) renderTextList();
+}
+
+function renderTextList() {
+  const box = $("textlist");
+  const items = last ? last.texts : [];
+  if (!settings.ocr_enabled || !items.length) {
+    box.innerHTML = settings.ocr_enabled && last ? `<h3>Recognized text</h3><p class="hint">None found.</p>` : "";
+    return;
+  }
+  // reading order: top to bottom, then left to right
+  const sorted = [...items].sort((a, b) => (Math.round(a.quad[3][1] / 20) - Math.round(b.quad[3][1] / 20)) || (a.quad[3][0] - b.quad[3][0]));
+  box.innerHTML = `<h3>Recognized text (${items.length})</h3>` + sorted.map(t => {
+    const del = textEdits[t.key] === "";
+    const edited = t.key in textEdits && !del;
+    return `<div class="t${del ? " deleted" : ""}" data-key="${esc(t.key)}">
+      <input value="${esc(del ? t.text : shown(t))}" ${del ? "disabled" : ""} class="${edited ? "edited" : ""}" title="Confidence ${Math.round(t.confidence * 100)}%">
+      <span class="conf">${Math.round(t.confidence * 100)}%</span>
+      <button type="button" title="${del ? "Restore" : "Leave out of the export"}">${del ? "↺" : "×"}</button></div>`;
+  }).join("") + `<p class="hint">Edits and removals carry into the DXF/PDF. Click a box on the drawing to jump to its entry.</p>`;
+  for (const row of box.querySelectorAll(".t")) {
+    const key = row.dataset.key, t = items.find(x => x.key === key);
+    const inp = row.querySelector("input");
+    inp.addEventListener("input", () => {
+      if (inp.value === t.text) delete textEdits[key]; else textEdits[key] = inp.value;
+      inp.classList.toggle("edited", key in textEdits);
+      renderTexts(false);  // overlay only: rebuilding the list would steal input focus
+    });
+    inp.addEventListener("focus", () => highlight(key, true));
+    inp.addEventListener("blur", () => highlight(key, false));
+    row.querySelector("button").addEventListener("click", () => {
+      if (textEdits[key] === "") delete textEdits[key]; else textEdits[key] = "";
+      renderTexts();
+    });
+  }
+}
+
+function highlight(key, on) {
+  for (const p of document.querySelectorAll("#texts polygon")) p.classList.toggle("hl", on && p.dataset.key === key);
+}
+
+function focusText(key) {
+  const row = [...document.querySelectorAll("#textlist .t")].find(r => r.dataset.key === key);
+  if (!row) return;
+  row.scrollIntoView({ block: "center", behavior: "smooth" });
+  const inp = row.querySelector("input");
+  if (!inp.disabled) { inp.focus(); inp.select(); }
+}
+
+// ------------------------------------------------------------------ file input & drag-drop
+$("open").addEventListener("click", () => $("file").click());
+$("file").addEventListener("change", e => openFile(e.target.files[0]));
+const main = $("main");
+main.addEventListener("dragover", e => { e.preventDefault(); main.classList.add("over"); });
+main.addEventListener("dragleave", () => main.classList.remove("over"));
+main.addEventListener("drop", e => { e.preventDefault(); main.classList.remove("over"); openFile(e.dataTransfer.files[0]); });
+
+(async () => {
+  settings = await (await fetch("/api/defaults")).json();
+  const eng = await (await fetch("/api/ocr-engines")).json();
+  ENGINE_OPTS = [["auto", "Auto" + (eng.available[0] ? ` (${ENGINE_NAMES[eng.available[0]]})` : "")],
+                 ...eng.available.map(n => [n, ENGINE_NAMES[n] || n])];
+  buildForm(); applyMode();
+})();
+</script>
+</body>
+</html>
