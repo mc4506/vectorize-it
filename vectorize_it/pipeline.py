@@ -68,6 +68,7 @@ class Settings:
     bridge_gaps_px: float = 0.0  # join line ends facing each other across a gap; 0 = off
     curve_fit: str = "arcs"  # "off" | "arcs" (arcs + circles) | "arcs_splines" (+ freeform splines)
     curve_tolerance_px: float = 1.5  # max distance a fitted curve may stray from the traced pixels
+    ornament_splines: bool = False  # freeform detail (carving, scrollwork) as smooth splines
     ocr_enabled: bool = True  # recognize text (the caller runs OCR and passes the results in)
     ocr_engine: str = "auto"  # "auto" | "vision" (macOS) | "rapid"
     ocr_min_confidence: float = 0.5
@@ -1123,6 +1124,39 @@ def join_chains(chains: list[_Chain], s: Settings, deg: dict[int, int], nw: dict
     return out, joins, bridges
 
 
+def ornament_regions(chains: list[_Chain], shape: tuple[int, int], ref: float, skew: float, long_len, arc_r):
+    """Where is the drawing carved ornament (scrollwork, foliage, friezes)? Ornament is a
+    dense cluster of short pieces running at every angle. Balusters, grilles and window
+    details are dense too, but their pieces run with the drawing's grid. Returns
+    (mask, scale, count): a region mask at 1/scale of the image, and how many regions."""
+    q = max(1, int(round(ref)))  # mask pixels are about one stroke width
+    H, W = shape
+    every = np.zeros((H // q + 1, W // q + 1), np.uint8)
+    angled = np.zeros_like(every)
+    for c in chains:
+        n = len(c.pts)
+        for k in cv.free_segments(c.pts, c.closed, c.curves, c.raw, 0.0, long_len(c), arc_r(c)):
+            a, b = c.pts[k], c.pts[(k + 1) % n]
+            arc = c.curves.get(k)
+            line = cv._sample(cv.arc_beziers(a, b, arc), 8) if arc is not None else np.array([a, b])
+            Q = (line / q).round().astype(np.int32).reshape(-1, 1, 2)
+            cv2.polylines(every, [Q], False, 1, 1)
+            ang = (math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) - skew) % 45
+            if arc is not None or min(ang, 45 - ang) > ORNAMENT_OFF_GRID_DEG:  # curls run every way
+                cv2.polylines(angled, [Q], False, 1, 1)
+    r = 4  # pieces within ~4 stroke widths of each other belong to one cluster
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    n, lab, _, _ = cv2.connectedComponentsWithStats(cv2.dilate(every, k), connectivity=8)
+    if n <= 1:
+        return np.zeros_like(every), q, 0
+    total = np.bincount(lab.ravel(), weights=every.ravel(), minlength=n)
+    off = np.bincount(lab.ravel(), weights=angled.ravel(), minlength=n)
+    # lengths here are in mask pixels, i.e. stroke widths
+    pick = (off >= ORNAMENT_MIN_ANGLED) & (off >= ORNAMENT_MIN_SHARE * total)
+    pick[0] = False
+    return pick[lab].astype(np.uint8), q, int(pick.sum())
+
+
 def extend_free_ends(c: _Chain, deg: dict[int, int]):
     if c.closed or len(c.pts) < 2:
         return
@@ -1139,6 +1173,10 @@ def extend_free_ends(c: _Chain, deg: dict[int, int]):
 # --------------------------------------------------------------------------- driver
 
 
+ORNAMENT_OFF_GRID_DEG = 7.0  # a piece this far off 0/45/90 deg runs "at an angle"
+ORNAMENT_MIN_ANGLED = 20.0  # an ornament region has at least this much angled linework (stroke widths)...
+ORNAMENT_MIN_SHARE = 0.3  # ...making up at least this share of its short pieces
+ORNAMENT_MAX_ARC_RADIUS = 20.0  # arcs up to this radius (stroke widths) count as ornament curls
 CURVE_JOIN_DEG = 30.0  # at a junction, curved pieces may bend this much from one to the next
 ENLARGE_AUTO_BELOW = 1600  # "auto" enlarges images whose long side is shorter than this...
 ENLARGE_AUTO_TARGET = 3000  # ...to about this long side
@@ -1303,12 +1341,26 @@ def _vectorize(gray: np.ndarray, s: Settings, texts: list[TextItem] | None, px: 
         for c in chains:
             extend_free_ends(c, deg)
 
+    n_ornament = 0
     if s.curve_fit != "off":
         for c in chains:
             if c.raw is not None and len(c.pts) >= 3:
                 c.pts, c.closed, c.curves, c.circle = cv.fit_curves(
                     c.pts, c.closed, c.raw, s.curve_tolerance_px, s.curve_fit == "arcs_splines", c.width
                 )
+        if s.ornament_splines:
+            long_len = lambda c: max(6 * c.width, 10 * s.simplify_px)  # noqa: E731
+            arc_r = lambda c: ORNAMENT_MAX_ARC_RADIUS * c.width  # noqa: E731
+            mask, q, n_ornament = ornament_regions(chains, (H, W), ref, skew, long_len, arc_r)
+            if n_ornament:
+                for c in chains:
+                    if c.raw is not None and c.circle is None and len(c.pts) >= 2:
+                        c.pts, c.closed, c.curves = cv.fit_freeform(
+                            c.pts, c.closed, c.curves, c.raw, s.curve_tolerance_px, c.width,
+                            long_len=long_len(c), mask=mask, mask_scale=q, grid_deg=skew,
+                            max_arc_radius=arc_r(c),
+                        )
+        for c in chains:
             c.raw = None
 
     if s.deskew and abs(skew) > 0.05:
@@ -1357,6 +1409,7 @@ def _vectorize(gray: np.ndarray, s: Settings, texts: list[TextItem] | None, px: 
             "arcs": sum(isinstance(k, cv.Arc) for p in paths for k in p.curves.values()),
             "splines": sum(isinstance(k, cv.Spline) for p in paths for k in p.curves.values()),
             "circles": sum(p.circle is not None for p in paths),
+            "ornament_regions": n_ornament,
             "seconds": round(t_end - t0, 2),
             "timing": {
                 "clean": round(t_clean - t0, 2),

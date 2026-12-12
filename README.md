@@ -61,6 +61,24 @@ Input: PNG, TIFF (including 1-bit and 16-bit), JPEG, BMP, or a PDF (first page, 
   rounded corner), the arc is carried down to the true tangent point instead of stopping where
   simplification happened to put a vertex.
 - Curve segments are excluded from squaring-up and from skew detection.
+
+### Carved ornament
+
+With *Smooth carved ornament as splines* on, the app finds the areas of a drawing that are
+carving, scrollwork or foliage and redraws their lines as smooth splines:
+
+- **Finding ornament:** ornament is a dense cluster of short pieces and small curls running at
+  every angle. Balusters, grilles and window details are dense too, but run with the drawing's
+  grid, so they're left alone. Big curves meeting straight lines (arches, door swings) stay arcs.
+- **Refitting:** each line in an ornament area is refitted from its traced pixels. It's split
+  where the carving has a real point (a sharp turn within about a stroke width; a tight curl keeps
+  turning and isn't a point), and each smooth stretch becomes one spline through a few fit points,
+  checked against the pixels with the *Curve tolerance*.
+- **Inside an ornament area**, straight pieces on the grid (frames, sills, bars) keep their exact
+  geometry, so carving framed by a moulding keeps a crisp frame.
+- In DXF each smooth stretch is a `SPLINE`. The result is only as good as the scan: at low
+  resolution, carving is a few pixels across and its splines follow the blobs the scan shows.
+  Use *Enlarge before tracing* for small images.
 - DXF output: `CIRCLE`, `ARC` (a path that is one arc), `LWPOLYLINE` with arc segments
   (bulges) when lines and arcs join, and `SPLINE` built through its fit points the way CAD
   programs do it. The PDF and the on-screen preview draw the same curves.

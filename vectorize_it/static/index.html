@@ -185,6 +185,8 @@ const SCHEMA = [
     { k: "curve_fit", label: "Fit curves", type: "select", opts: [["off", "Off (straight segments)"], ["arcs", "Arcs & circles"], ["arcs_splines", "Arcs, circles & splines"]] },
     { k: "curve_tolerance_px", label: "Curve tolerance", unit: "px", type: "range", min: 0.5, max: 5, step: 0.1, when: s => s.curve_fit !== "off" },
     { type: "hint", text: "Door swings, round columns and curved walls become true ARC / CIRCLE entities. Splines are used only for freeform curves (ovals, landscaping) that arcs don't describe well. A curve must stay within the tolerance of the traced line, which is widened automatically for thick strokes.", when: s => s.curve_fit !== "off" },
+    { k: "ornament_splines", label: "Smooth carved ornament as splines", type: "check", when: s => s.curve_fit !== "off" },
+    { type: "hint", text: "Finds areas of carving, scrollwork and foliage (dense linework running at every angle) and redraws their traced lines as smooth splines, keeping sharp points where the carving has them. Walls, frames, railings and other straight work are left exactly as traced.", when: s => s.curve_fit !== "off" && s.ornament_splines },
   ]],
   ["Geometry", [
     { k: "square_up", label: "Square up angles", type: "check" },
@@ -417,6 +419,7 @@ function showStats() {
     <b>${s.paths.toLocaleString()}</b> polylines · <b>${s.vertices.toLocaleString()}</b> vertices<br>
     ${s.joined + s.bridged ? `<b>${s.joined}</b> junction join${s.joined === 1 ? "" : "s"}${s.bridged ? ` · <b>${s.bridged}</b> gap${s.bridged === 1 ? "" : "s"} bridged` : ""}<br>` : ""}
     ${s.arcs + s.circles + s.splines ? `<b>${s.arcs}</b> arc${s.arcs === 1 ? "" : "s"} · <b>${s.circles}</b> circle${s.circles === 1 ? "" : "s"} · <b>${s.splines}</b> spline${s.splines === 1 ? "" : "s"}<br>` : ""}
+    ${s.ornament_regions ? `<b>${s.ornament_regions}</b> ornament area${s.ornament_regions === 1 ? "" : "s"} smoothed<br>` : ""}
     <b>${s.weights.thin}</b> thin · <b>${s.weights.medium}</b> medium · <b>${s.weights.heavy}</b> heavy<br>
     Typical thin line <b>${(s.thin_width_px / output.dpi * (output.units === "mm" ? 25.4 : 1)).toFixed(output.units === "mm" ? 2 : 3)} ${output.units}</b> (${s.thin_width_px} px)<br>
     ${s.enlarge > 1 ? `Traced at <b>${s.enlarge}×</b> (${(image.width * s.enlarge).toLocaleString()} × ${(image.height * s.enlarge).toLocaleString()} px)<br>` : ""}

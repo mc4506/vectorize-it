@@ -431,6 +431,323 @@ def fit_curves(P: np.ndarray, closed: bool, raw: np.ndarray, tol: float, splines
     return pts, closed, curves, None
 
 
+# ----------------------------------------------------------------------------- freeform
+
+
+CORNER_DEG = 80.0  # the traced line turns at least this much within about a stroke width
+
+
+def _cross(u: np.ndarray, V: np.ndarray) -> np.ndarray:
+    """z of the 2-D cross product u x v for each row v of V."""
+    return u[0] * V[:, 1] - u[1] * V[:, 0]
+
+
+def _rdp(P: np.ndarray, eps: float) -> np.ndarray:
+    if len(P) < 3:
+        return P
+    import cv2
+
+    return cv2.approxPolyDP(P.astype(np.float32).reshape(-1, 1, 2), eps, False).reshape(-1, 2).astype(np.float64)
+
+
+def _smooth_chain(R: np.ndarray, sigma: float) -> np.ndarray:
+    """Gaussian smoothing along a pixel chain (removes the pixel staircase), ends kept."""
+    from scipy.ndimage import gaussian_filter1d
+
+    if len(R) < 5 or sigma <= 0:
+        return R.astype(np.float64)
+    S = np.stack([gaussian_filter1d(R[:, k].astype(np.float64), sigma, mode="nearest") for k in (0, 1)], axis=1)
+    S[0], S[-1] = R[0], R[-1]
+    return S
+
+
+def _corners(S: np.ndarray, m: int) -> list[int]:
+    """Indices along smoothed chain S where it turns sharply: at least CORNER_DEG within
+    2*m samples (about two stroke widths). Smooth bends turn more gradually."""
+    n = len(S)
+    if n < 2 * m + 3:
+        return []
+    d = np.gradient(S, axis=0)
+    th = np.unwrap(np.arctan2(d[:, 1], d[:, 0]))
+    turn = np.zeros(n)
+    turn[m : n - m] = np.abs(th[2 * m :] - th[: n - 2 * m])
+    # a corner turns at one point between straight arms: over twice the window it turns
+    # little more. A tight curl keeps turning (about twice as much)
+    wide = np.zeros(n)
+    M = 2 * m
+    if n > 2 * M:
+        wide[M : n - M] = np.abs(th[2 * M :] - th[: n - 2 * M])
+        wide[:M], wide[n - M :] = wide[M], wide[n - M - 1]
+    else:
+        wide[:] = turn
+    hot = (np.degrees(turn) >= CORNER_DEG) & (wide < 1.5 * turn)
+    out = []
+    k = m
+    while k < n - m:
+        if hot[k]:
+            j = k
+            while j < n - m and hot[j]:
+                j += 1
+            c = k + int(np.argmax(turn[k:j]))
+            if not out or c - out[-1] >= 2 * m:
+                out.append(c)
+            k = j
+        else:
+            k += 1
+    return out
+
+
+def _fit_section(S: np.ndarray, R: np.ndarray, tol: float, width: float):
+    """Fit through-points for a smooth section of chain: smoothed points S, raw pixels R.
+    Returns (fit points, is_curve): a straight section gives just its two ends."""
+    trim = 0.75 * width + 1.0
+    keep = (np.hypot(*(R - S[0]).T) > trim) & (np.hypot(*(R - S[-1]).T) > trim)
+    Rk = R[keep] if keep.sum() >= 5 else R
+    # ornament is small: a bend of a pixel or so is real, so judge straightness strictly
+    for eps in (tol / 2, tol / 4):
+        fit = _rdp(S, eps)
+        if len(fit) == 2:
+            d = np.abs(_cross(fit[1] - fit[0], Rk - fit[0])) / max(np.hypot(*(fit[1] - fit[0])), 1e-9)
+            if d.max() <= 0.75 * tol:
+                return fit, False
+            continue
+        try:
+            d = _dists(Rk, _sample(spline_beziers(fit), 24))
+        except Exception:
+            continue
+        if np.percentile(d, 95) <= tol and d.max() <= 2 * tol:
+            return fit, True
+    return _rdp(S, tol / 2), False  # give up: a fine polyline
+
+
+def _inside(R: np.ndarray, mask: np.ndarray, scale: float) -> bool:
+    """Do most of the pixels R lie inside the (downscaled) region mask?"""
+    q = np.clip((R / scale).astype(int), 0, [mask.shape[1] - 1, mask.shape[0] - 1])
+    return bool(mask[q[:, 1], q[:, 0]].mean() >= 0.5)
+
+
+def free_segments(P: np.ndarray, closed: bool, curves: dict, raw: np.ndarray, tol: float, long_len: float,
+                  max_arc_radius: float = 0.0) -> list[int]:
+    """Indices of P's segments that are candidate freeform detail: short straight pieces,
+    and small arcs (a scroll's curl is fitted as arcs first)."""
+    n = len(P)
+    if n < 2 or raw is None or len(raw) < 2:
+        return []
+    out = []
+    for k in range(n if closed else n - 1):
+        if k in curves:
+            c = curves[k]
+            if isinstance(c, Arc) and c.radius <= max_arc_radius:
+                out.append(k)
+            continue
+        a, b = P[k], P[(k + 1) % n]
+        L = float(np.hypot(*(b - a)))
+        if L < long_len:
+            out.append(k)
+    return out
+
+
+def fit_freeform(P: np.ndarray, closed: bool, curves: dict, raw: np.ndarray, tol: float, width: float,
+                 long_len: float, mask: np.ndarray | None = None, mask_scale: float = 1.0,
+                 grid_deg: float = 0.0, max_arc_radius: float = 0.0):
+    """Refit freeform detail (carved ornament, scrollwork, foliage) as smooth splines.
+
+    Works on runs of segments that are not already curves and not long straight lines
+    (architecture keeps its exact geometry). Each run is refitted from the traced pixels:
+    split at sharp corners, and every smooth stretch between corners becomes one spline
+    (or a straight line, if it is one). Returns (points, closed, curves)."""
+    n = len(P)
+    if n < 2 or raw is None or len(raw) < 8:
+        return P, closed, curves
+    tol = max(tol, 0.2 * width)
+    nseg = n if closed else n - 1
+    vidx = np.array([int(np.argmin(np.hypot(*(raw - v).T))) for v in P])
+
+    def pix(i: int, j: int) -> np.ndarray:  # raw pixels from vertex i to vertex j (j after i)
+        a, b = vidx[i % n], vidx[j % n]
+        if closed and (j - i) % n == 0 and j != i:
+            return np.vstack([raw[a:], raw[: a + 1]])
+        if a <= b:
+            return raw[a : b + 1]
+        if closed:
+            return np.vstack([raw[a:], raw[: b + 1]])
+        return raw[b : a + 1][::-1]
+
+    def straight(k: int, a: np.ndarray, b: np.ndarray, L: float, lim: float) -> bool:
+        R = pix(k, k + 1)
+        if len(R) < 3:
+            return True
+        trim = 0.75 * width + 1.0
+        keep = (np.hypot(*(R - a).T) > trim) & (np.hypot(*(R - b).T) > trim)
+        R = R[keep] if keep.sum() >= 3 else R
+        # mostly straight: lines touching it (a lattice, say) leave brief kinks in its pixels
+        return bool(np.percentile(np.abs(_cross(b - a, R - a)) / max(L, 1e-9), 80) <= lim)
+
+    def free(k: int) -> bool:
+        if k in curves:  # small arcs (a scroll fitted arc by arc) are refitted too
+            c = curves[k]
+            return isinstance(c, Arc) and c.radius <= max_arc_radius
+        a, b = P[k], P[(k + 1) % n]
+        L = float(np.hypot(*(b - a)))
+        if L >= long_len:  # a long segment is architecture if its pixels are straight
+            return not straight(k, a, b, L, 1.5 * tol)
+        # a shorter one on the drawing's grid with straight pixels is a frame, a sill, a
+        # bar: architecture inside the ornament (snapped ornament has curving pixels)
+        ang = (math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) - grid_deg) % 45
+        if min(ang, 45 - ang) < 1.0 and L >= 3 * width and straight(k, a, b, L, 0.5 * tol):
+            return False
+        return True
+
+    fr = [free(k) for k in range(nseg)]
+    if not any(fr):
+        return P, closed, curves
+
+    def heading(k: int, at_end: bool) -> float:  # direction of segment k at its start / end
+        d = P[(k + 1) % n] - P[k]
+        h = math.atan2(d[1], d[0])
+        c = curves.get(k)
+        if isinstance(c, Arc):  # the tangent leans off the chord by half the sweep
+            h += math.radians(c.sweep / 2) * (1 if at_end else -1)
+        return h
+
+    def gentle(k1: int, k2: int) -> bool:  # does segment k2 carry on smoothly from k1?
+        t = (heading(k2, False) - heading(k1, True) + math.pi) % (2 * math.pi) - math.pi
+        return abs(math.degrees(t)) < 60  # box corners turn 90; a tight curl ~45 a vertex
+
+    # a short straight piece held as "architecture" but smoothly continuing free pieces on
+    # both sides is the flat part of a curl, not a frame: free it
+    held = [k for k in range(nseg) if not fr[k] and k not in curves
+            and float(np.hypot(*(P[(k + 1) % n] - P[k]))) < long_len]
+    changed = True
+    while changed:  # a flat stretch can be two or three pieces long
+        changed = False
+        for k in held:
+            if fr[k]:
+                continue
+            kp, kn = k - 1, k + 1
+            if not closed and (kp < 0 or kn >= nseg):
+                continue
+            kp, kn = kp % nseg, kn % nseg
+            # free on one side, and on the other free or another held piece carrying on
+            ok_p = fr[kp] or (kp in held and gentle(kp, k))
+            ok_n = fr[kn] or (kn in held and gentle(k, kn))
+            if (fr[kp] or fr[kn]) and ok_p and ok_n and gentle(kp, k) and gentle(k, kn):
+                fr[k] = changed = True
+    if mask is not None:  # only inside ornament regions
+        inside = [_inside(pix(k, k + 1), mask, mask_scale) for k in range(nseg)]
+        fr = [f and i for f, i in zip(fr, inside)]
+        if not any(fr):
+            return P, closed, curves
+        # a larger arc that carries on a curl (a scroll's outer turn) goes with it, so the
+        # whole scroll becomes one smooth curve rather than half arcs, half spline
+        changed = True
+        while changed:
+            changed = False
+            for k in range(nseg):
+                if fr[k] or not inside[k] or not isinstance(curves.get(k), Arc):
+                    continue
+                prv = fr[k - 1] if (k > 0 or closed) else False
+                nxt = fr[(k + 1) % nseg] if (k + 1 < nseg or closed) else False
+                if prv or nxt:
+                    fr[k] = changed = True
+    # runs of consecutive free segments (for a closed path, start after a fixed segment)
+    start = 0
+    if closed:
+        if all(fr):
+            start = None
+        else:
+            start = next(k for k in range(nseg) if not fr[k]) + 1
+    runs = []
+    if start is None:
+        runs.append((0, nseg))  # segments 0..nseg-1: the whole loop
+    else:
+        k = 0
+        while k < nseg:
+            idx = (start + k) % nseg if closed else k
+            if fr[idx]:
+                j = k
+                while j < nseg and fr[((start + j) % nseg) if closed else j]:
+                    j += 1
+                runs.append((idx, idx + (j - k)))
+                k = j
+            else:
+                k += 1
+
+    sigma = max(1.0, 0.35 * width)
+    m = max(3, int(round(0.75 * width)))
+    replaced = {}  # first segment of a run -> (last segment + 1, [(point, curve-or-None), ...])
+    for k0, k1 in runs:
+        R = pix(k0, k1)
+        if len(R) < 8:
+            continue
+        S = _smooth_chain(R, sigma)
+        S[0], S[-1] = P[k0 % n], P[k1 % n]
+        cuts = [0, *_corners(S, m), len(S) - 1]
+        # snap corners onto the existing vertex there, so neighbouring geometry still meets
+        run_vs = [P[v % n] for v in range(k0, k1 + 1)]
+        pts = [P[k0 % n]]
+        secs = []
+        any_curve = False
+        for a, b in zip(cuts, cuts[1:]):
+            if b - a < 2:
+                continue
+            end = S[b].copy()
+            if b != len(S) - 1:
+                dv = [np.hypot(*(v - end)) for v in run_vs]
+                if min(dv) <= width + 2:
+                    end = run_vs[int(np.argmin(dv))].copy()
+            seg = S[a : b + 1].copy()
+            seg[0], seg[-1] = pts[-1], end
+            fit, is_curve = _fit_section(seg, R[a : b + 1], tol, width)
+            if is_curve:
+                secs.append((Spline(fit.copy()),))
+                pts.append(end)
+                any_curve = True
+            else:
+                for q in fit[1:]:
+                    secs.append((None,))
+                    pts.append(q)
+        if any_curve:
+            replaced[k0] = (k1, list(zip(pts[:-1], [x[0] for x in secs])), pts[-1])
+
+    if not replaced:
+        return P, closed, curves
+
+    # rebuild the path: untouched segments as they were, runs from their refits
+    out_pts, out_curves = [], {}
+    if closed and start is None:  # the whole loop was one run
+        k1, items, last = replaced[0]
+        for q, c in items:
+            if c is not None:
+                out_curves[len(out_pts)] = c
+            out_pts.append(q)
+        out_pts.append(last)
+        P2 = np.array(out_pts)
+        if len(P2) == 2 or np.hypot(*(P2[0] - P2[-1])) > 1e-6:
+            return P2, False, out_curves  # one curve all round: an open path ending where it began
+        return P2[:-1], True, out_curves
+    first = start if closed else 0
+    k = first
+    stop = first + nseg
+    while k < stop:
+        idx = k % nseg if closed else k
+        if idx in replaced:
+            k1, items, _ = replaced[idx]
+            for q, c in items:
+                if c is not None:
+                    out_curves[len(out_pts)] = c
+                out_pts.append(q)
+            k += k1 - idx
+            continue
+        if idx in curves:
+            out_curves[len(out_pts)] = curves[idx]
+        out_pts.append(P[idx % n])
+        k += 1
+    if not closed:
+        out_pts.append(P[-1])
+    return np.array(out_pts), closed, out_curves
+
+
 # ----------------------------------------------------------------------------- output helpers
 
 
