@@ -59,6 +59,9 @@ class Settings:
     snap_45: bool = True  # also snap near-45 degree segments
     deskew: bool = True  # rotate output to cancel detected scan skew
     extend_ends: bool = True  # restore the half stroke lost at free line ends
+    join_junctions: bool = True  # one line through junctions where it continues straight on
+    join_angle_deg: float = 3.0  # how straight "straight on" must be
+    bridge_gaps_px: float = 0.0  # join line ends facing each other across a gap; 0 = off
     curve_fit: str = "arcs"  # "off" | "arcs" (arcs + circles) | "arcs_splines" (+ freeform splines)
     curve_tolerance_px: float = 1.5  # max distance a fitted curve may stray from the traced pixels
     ocr_enabled: bool = True  # recognize text (the caller runs OCR and passes the results in)
@@ -395,7 +398,9 @@ def _width_breaks(w: np.ndarray, ratio: float = 1.8) -> list[int]:
     diff = np.zeros(n)
     diff[k : n - k] = np.abs(lw[2 * k :] - lw[: n - 2 * k])
     hot = diff > math.log(ratio)
-    margin = max(2 * k, int(np.ceil(w.max())))  # don't cut inside a stroke the path runs into
+    # don't cut inside (or just outside) a stroke the path runs into: where a thin line
+    # crosses a wall its width reads high for about one wall width beyond the wall's edge
+    margin = max(2 * k, int(np.ceil(1.5 * w.max())))
     cuts = []
     i = 0
     while i < n:
@@ -627,21 +632,33 @@ def fit_lines(P: np.ndarray, closed: bool, width: float, offset_deg: float, s: S
         r = math.radians(th)
         lines.append(_Line((p + q) / 2, np.array([math.cos(r), math.sin(r)]), p, q, L, snap, width))
 
-    # drop short un-snapped "chamfers" between two snapped, non-parallel segments
-    # (rounded corners from thick strokes) so the corner becomes a crisp intersection
-    def is_chamfer(i):
-        prv, cur, nxt = lines[i - 1], lines[i], lines[(i + 1) % len(lines)]
-        cross = prv.d[0] * nxt.d[1] - prv.d[1] * nxt.d[0]
-        return (
-            cur.snap is None and cur.length < corner
-            and prv.snap is not None and nxt.snap is not None and abs(cross) > 0.5
-        )
-
-    if len(lines) > 2:
-        lines = [
-            ln for i, ln in enumerate(lines)
-            if not ((closed or 0 < i < len(lines) - 1) and is_chamfer(i))
-        ]
+    # drop short un-snapped "chamfers" (one segment or a short run of them) between two
+    # snapped, non-parallel segments (rounded corners from thick strokes) so the corner
+    # becomes a crisp intersection
+    m = len(lines)
+    if m > 2:
+        drop: set[int] = set()
+        i = 0
+        while i < m:
+            if lines[i].snap is not None:
+                i += 1
+                continue
+            j = i  # run of un-snapped segments i..j
+            while j + 1 < (m if not closed else i + m - 1) and lines[(j + 1) % m].snap is None:
+                j += 1
+            run = [k % m for k in range(i, j + 1)]
+            prv, nxt = i - 1, j + 1
+            if closed or (prv >= 0 and nxt < m):
+                a_, b_ = lines[prv % m], lines[nxt % m]
+                cross = a_.d[0] * b_.d[1] - a_.d[1] * b_.d[0]
+                total = sum(lines[k].length for k in run)
+                if (
+                    len(run) <= 3 and total < (corner if len(run) == 1 else 1.5 * corner)
+                    and a_.snap is not None and b_.snap is not None and abs(cross) > 0.5
+                ):
+                    drop.update(run)
+            i = j + 1
+        lines = [ln for k, ln in enumerate(lines) if k not in drop]
     return lines
 
 
@@ -821,6 +838,222 @@ def trim_junction_tails(c: _Chain, deg: dict[int, int], nw: dict[int, float], s:
                 c.pts = c.pts[1:] if idx == 0 else c.pts[:-1]
 
 
+def _point_back(P: np.ndarray, dist: float) -> np.ndarray:
+    """The point `dist` along polyline P from its first vertex (or its far end if shorter).
+    Directions measured over this stretch ignore the little kinks junctions leave."""
+    walked = 0.0
+    for a, b in zip(P[:-1], P[1:]):
+        L = float(np.hypot(*(b - a)))
+        if walked + L >= dist:
+            return a + (b - a) * ((dist - walked) / max(L, 1e-9))
+        walked += L
+    return P[-1]
+
+
+def _smooth_joins(P: np.ndarray, closed: bool, marks, nw: dict[int, float], width: float, s: Settings) -> np.ndarray:
+    """Pieces joined at a junction often meet with a small jog or hook inside the junction's
+    ink blob. Around each join, drop the vertices near the junction point if they all lie
+    close to the straight line between the vertices just outside it."""
+    n = len(P)
+    tol = max(s.simplify_px, 0.3 * width) + 0.5
+    drop: set[int] = set()
+    for lo, hi, c, node in marks:
+        r = 0.6 * max(nw.get(node, 0.0), width) + 2 * s.simplify_px + 1.0
+        near = lambda k: np.hypot(*(P[k % n] - c)) <= r  # noqa: E731
+        a, b = lo, hi
+        if b < a:  # wraps around the start of a closed loop
+            b += n
+        while (a - 1 >= 0 or closed) and b - (a - 1) < n - 1 and near(a - 1):
+            a -= 1
+        while (b + 1 < n or closed) and (b + 1) - a < n - 1 and near(b + 1):
+            b += 1
+        if not closed and (a == 0 or b >= n - 1):
+            continue  # the window reaches the end of the line: nothing to straighten to
+        A, B = P[(a - 1) % n], P[(b + 1) % n]
+        d = B - A
+        L = float(np.hypot(*d))
+        if L < 1e-9:
+            continue
+        win = [k % n for k in range(a, b + 1)]
+        off = np.abs(d[0] * (P[win, 1] - A[1]) - d[1] * (P[win, 0] - A[0])) / L
+        t = ((P[win] - A) @ d) / (L * L)
+        if np.all(off <= tol) and np.all((t > 0) & (t < 1)):
+            drop.update(win)
+    if not drop or n - len(drop) < (3 if closed else 2):
+        return P
+    return P[[k for k in range(n) if k not in drop]]
+
+
+def join_chains(chains: list[_Chain], s: Settings, deg: dict[int, int], nw: dict[int, float], same_weight) -> tuple[list[_Chain], int, int]:
+    """Merge pieces of what is really one line.
+
+    * through junctions: at a node where another line touches or crosses, the two pieces that
+      continue straight on (within join_angle_deg) become one polyline. A T keeps its stem
+      separate; an X becomes two long lines.
+    * across gaps (bridge_gaps_px > 0): free line ends that face each other along the same
+      line, no further apart than the limit, are joined with a straight segment.
+
+    Only pieces of the same line weight are joined. Returns (chains, joins, bridges)."""
+    from scipy.spatial import cKDTree
+
+    cos_tol = math.cos(math.radians(s.join_angle_deg))
+    ends = []  # (chain, which end 0/1, point, outward unit direction, node)
+    for ci, c in enumerate(chains):
+        if c.closed or len(c.pts) < 2:
+            continue
+        for which in (0, 1):
+            P = c.pts if which == 0 else c.pts[::-1]
+            node = c.a if which == 0 else c.b
+            # direction of the line itself, skipping any hook inside the junction blob
+            skip = min(0.6 * max(nw.get(node, 0.0), c.width) + 2.0, 0.3 * _polylen(c.pts))
+            d = _point_back(P, skip) - _point_back(P, skip + max(15.0, 2 * c.width))
+            n = float(np.hypot(*d))
+            if n > 1e-9:
+                ends.append((ci, which, P[0], d / n, c.a if which == 0 else c.b))
+
+    ends_node = {(e[0], e[1]): e[4] for e in ends}
+    ends_pt = {(e[0], e[1]): e[2] for e in ends}
+    cands = []  # (score, end index i, end index j, is_gap)
+
+    tan_tol = math.tan(math.radians(s.join_angle_deg))
+
+    def facing(e1, e2, overlap: float) -> tuple[bool, float]:
+        """Do two ends continue each other along one straight line? -> (ok, distance).
+        They must point in opposite directions, and the second must lie on the first's line
+        (sideways offset within the angle tolerance, plus a pixel of slack)."""
+        if float(np.dot(e1[3], -e2[3])) < cos_tol:
+            return False, 0.0
+        g = e2[2] - e1[2]
+        along = float(np.dot(g, e1[3]))
+        side = abs(float(e1[3][0] * g[1] - e1[3][1] * g[0]))
+        ok = along >= -overlap and side <= tan_tol * abs(along) + 1.5
+        return ok, float(np.hypot(*g))
+
+    def pair_up(idx: list[int], radius, overlap: float) -> None:
+        if len(idx) < 2:
+            return
+        tree = cKDTree(np.array([ends[k][2] for k in idx]))
+        for x, y in tree.query_pairs(float(max(radius(k) for k in idx))):
+            i, j = idx[x], idx[y]
+            e1, e2 = ends[i], ends[j]
+            if e1[0] == e2[0] or not same_weight(chains[e1[0]].width, chains[e2[0]].width):
+                continue
+            ok, L = facing(e1, e2, overlap)
+            if ok and L <= min(radius(i), radius(j)):
+                straight = float(np.dot(e1[3], -e2[3]))
+                cands.append(((1.0 - straight) + L, i, j, L >= 0.5))
+
+    is_free = [e[4] is None or deg.get(e[4], 0) <= 1 for e in ends]
+    if s.join_junctions:
+        # ends at junctions: the continuation may stop at a neighbouring junction point
+        # (a line crossing a thick stroke often thins to two junctions a few px apart),
+        # so look within the width of the widest stroke there
+        hub = lambda k: 3 * max(nw.get(ends[k][4], 0.0), chains[ends[k][0]].width) + 3.0  # noqa: E731
+        # at a junction the two pieces may overlap a little inside the thick stroke
+        pair_up([k for k in range(len(ends)) if not is_free[k]], hub, overlap=float("inf"))
+    if s.bridge_gaps_px > 0:
+        pair_up([k for k in range(len(ends)) if is_free[k]], lambda k: s.bridge_gaps_px, overlap=1.0)
+
+    partner: dict[tuple[int, int], tuple[int, int, bool]] = {}
+    joins = bridges = 0
+    for _, i, j, gap in sorted(cands, key=lambda t: t[0]):
+        a, b = ends[i][:2], ends[j][:2]
+        if a in partner or b in partner:
+            continue
+        partner[a] = (*b, gap)
+        partner[b] = (*a, gap)
+        if is_free[i] and is_free[j]:
+            bridges += 1
+        else:
+            joins += 1
+    if not partner:
+        return chains, 0, 0
+
+    # a line joined across two junction points a few px apart leaves the short stub between
+    # them (part of the crossing) lying on top of the joined line: drop it
+    out, seen = [], set()
+    spans = {}
+    for (ci, w_), (cj, wj, gap) in partner.items():
+        u, v = ends_node.get((ci, w_)), ends_node.get((cj, wj))
+        if gap and u is not None and v is not None and u != v:
+            spans[frozenset((u, v))] = max(spans.get(frozenset((u, v)), 0.0), float(np.hypot(*(ends_pt[(ci, w_)] - ends_pt[(cj, wj)]))))
+    for ci, c in enumerate(chains):
+        key = frozenset((c.a, c.b))
+        if (ci, 0) not in partner and (ci, 1) not in partner and key in spans and _polylen(c.pts) <= spans[key] + 2.0:
+            seen.add(ci)
+    for ci, c in enumerate(chains):
+        if ci in seen:
+            continue
+        if c.closed:
+            out.append(c)
+            seen.add(ci)
+            continue
+        # walk back to the first piece of this line (state: chain, end we enter it by)
+        cur, cycle = (ci, 0), False
+        while (cur[0], cur[1]) in partner:
+            pj, pw, _ = partner[(cur[0], cur[1])]
+            cur = (pj, 1 - pw)
+            if cur[0] == ci:
+                cycle = True
+                break
+        first = cur
+        pts, raws, lens, widths = [], [], [], []
+        marks = []  # (first index, last index, junction point, node) of each join
+        count = 0
+        snap0 = snap1 = False
+        node0 = node1 = None
+        gap_before = False
+        while True:
+            k, entry = cur
+            seen.add(k)
+            ch = chains[k]
+            P = ch.pts if entry == 0 else ch.pts[::-1]
+            R = None if ch.raw is None else (ch.raw if entry == 0 else ch.raw[::-1])
+            if not pts:
+                node0 = ch.a if entry == 0 else ch.b
+                snap0 = ch.end_snap[entry]
+                pts.append(P)
+            else:
+                marks.append((count - 1, count if gap_before else count - 1, P[0], node1))
+                pts.append(P if gap_before else P[1:])  # junction point is shared
+            count += len(pts[-1])
+            raws.append(R)
+            lens.append(_polylen(ch.pts))
+            widths.append(ch.width)
+            exit_end = 1 - entry
+            node1 = ch.b if exit_end == 1 else ch.a
+            snap1 = ch.end_snap[exit_end]
+            nxt = partner.get((k, exit_end))
+            if nxt is None or (nxt[0], nxt[1]) == first or nxt[0] in seen:
+                break
+            gap_before = nxt[2]
+            cur = (nxt[0], nxt[1])
+        P = np.concatenate(pts)
+        w = float(np.average(widths, weights=np.maximum(lens, 1e-6)))
+        # a line that comes back to where it started (a room outline) is a loop
+        closed = len(P) > 3 and (
+            cycle or (node0 is not None and node0 == node1 and np.hypot(*(P[0] - P[-1])) <= max(2.0, w / 2))
+        )
+        if closed:
+            if np.hypot(*(P[0] - P[-1])) <= max(2.0, w / 2):
+                P = P[:-1]
+                marks.append((0, 0, P[0], node0))
+            else:
+                marks.append((len(P) - 1, 0, P[0], node0))
+        P = _smooth_joins(P, closed, marks, nw, w, s)
+        merged = _Chain(
+            _drop_collinear(_dedupe(P, closed), closed),
+            None if closed else node0,
+            None if closed else node1,
+            closed,
+            w,
+            (snap0, snap1),
+            None if any(r is None for r in raws) else np.concatenate(raws),
+        )
+        out.append(merged)
+    return out, joins, bridges
+
+
 def extend_free_ends(c: _Chain, deg: dict[int, int]):
     if c.closed or len(c.pts) < 2:
         return
@@ -913,6 +1146,12 @@ def vectorize(gray: np.ndarray, s: Settings, texts: list[TextItem] | None = None
         reconcile_junctions(chains)
         for c in chains:
             c.pts = _drop_collinear(_dedupe(c.pts, c.closed), c.closed)
+    n_joins = n_bridges = 0
+    if s.join_junctions or s.bridge_gaps_px > 0:
+        def same_weight(w1: float, w2: float) -> bool:
+            return weight_of(w1) == weight_of(w2) or max(w1, w2) <= 1.25 * min(w1, w2)
+
+        chains, n_joins, n_bridges = join_chains(chains, s, deg, nw, same_weight)
     if s.extend_ends:
         for c in chains:
             extend_free_ends(c, deg)
@@ -966,6 +1205,8 @@ def vectorize(gray: np.ndarray, s: Settings, texts: list[TextItem] | None = None
             "weights": {k: sum(p.weight == k for p in paths) for k in ("thin", "medium", "heavy")},
             "thin_width_px": round(ref, 1),
             "texts": len(texts),
+            "joined": n_joins,
+            "bridged": n_bridges,
             "arcs": sum(isinstance(k, cv.Arc) for p in paths for k in p.curves.values()),
             "splines": sum(isinstance(k, cv.Spline) for p in paths for k in p.curves.values()),
             "circles": sum(p.circle is not None for p in paths),

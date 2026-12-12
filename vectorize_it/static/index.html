@@ -170,6 +170,12 @@ const SCHEMA = [
     { k: "simplify_px", label: "Simplify tolerance", unit: "px", type: "range", min: 0.3, max: 6, step: 0.1 },
     { k: "min_length_px", label: "Drop fragments under", unit: "px", type: "range", min: 0, max: 80, step: 1 },
   ]],
+  ["Line continuity", [
+    { k: "join_junctions", label: "Join lines through junctions", type: "check" },
+    { k: "join_angle_deg", label: "Join if within", unit: "°", type: "range", min: 0.5, max: 10, step: 0.5, when: s => s.join_junctions || s.bridge_gaps_px > 0 },
+    { k: "bridge_gaps_px", label: "Bridge gaps up to", unit: "px", type: "range", min: 0, max: 40, step: 1, fmt: v => v == 0 ? "Off" : v + " px" },
+    { type: "hint", text: "A straight line is traced in pieces wherever another line meets or crosses it. Joining rebuilds it as one line when the pieces continue straight on (a T keeps its stem separate; an X becomes two lines). Bridging closes breaks in the scan between line ends that face each other. <b>Bridging also turns dashed lines solid</b>: keep it below the dash spacing." },
+  ]],
   ["Curves", [
     { k: "curve_fit", label: "Fit curves", type: "select", opts: [["off", "Off (straight segments)"], ["arcs", "Arcs & circles"], ["arcs_splines", "Arcs, circles & splines"]] },
     { k: "curve_tolerance_px", label: "Curve tolerance", unit: "px", type: "range", min: 0.5, max: 5, step: 0.1, when: s => s.curve_fit !== "off" },
@@ -404,6 +410,7 @@ function showStats() {
   const fmt = v => v >= 1000 ? Math.round(v).toLocaleString() : v.toFixed(u === "mm" ? 0 : 2);
   $("stats").innerHTML = `
     <b>${s.paths.toLocaleString()}</b> polylines · <b>${s.vertices.toLocaleString()}</b> vertices<br>
+    ${s.joined + s.bridged ? `<b>${s.joined}</b> junction join${s.joined === 1 ? "" : "s"}${s.bridged ? ` · <b>${s.bridged}</b> gap${s.bridged === 1 ? "" : "s"} bridged` : ""}<br>` : ""}
     ${s.arcs + s.circles + s.splines ? `<b>${s.arcs}</b> arc${s.arcs === 1 ? "" : "s"} · <b>${s.circles}</b> circle${s.circles === 1 ? "" : "s"} · <b>${s.splines}</b> spline${s.splines === 1 ? "" : "s"}<br>` : ""}
     <b>${s.weights.thin}</b> thin · <b>${s.weights.medium}</b> medium · <b>${s.weights.heavy}</b> heavy<br>
     Typical thin line <b>${(s.thin_width_px / output.dpi * (output.units === "mm" ? 25.4 : 1)).toFixed(output.units === "mm" ? 2 : 3)} ${output.units}</b> (${s.thin_width_px} px)<br>

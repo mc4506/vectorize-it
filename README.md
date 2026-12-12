@@ -34,6 +34,7 @@ Input: PNG, TIFF (including 1-bit and 16-bit), JPEG, BMP, or a PDF (first page, 
 | Prune | Removes short spurs that thinning creates at corners and where specks touch lines. |
 | Chain + simplify | Joins edges into long polylines, then Douglas–Peucker simplification. |
 | Square up | Detects scan skew, snaps near-0/90° (optionally 45°) segments, aligns pieces of the same wall onto one shared line across the whole drawing, and rebuilds corners and T-junctions as exact intersections. |
+| Join lines | Where another line meets or crosses a straight line, the line is traced in pieces. Pieces that continue each other straight on (within *Join if within*) and have the same weight are rejoined into one line, so an X gives two lines and a T keeps its stem separate. Optionally, line ends that face each other across a small break in the scan are bridged. |
 | Curves | Curved runs (gently turning vertices with a plausible radius) are refitted against the traced pixels as true **arcs**, closed round shapes as **circles**, and optionally freeform curves as **splines**. |
 | Finish | Straightens the skew, extends free line ends to the real stroke tip, and sorts lines into **thin**, **medium** and **heavy** by measured stroke width. |
 
@@ -118,7 +119,15 @@ SVG coordinates match the paper: y points down, origin at the top-left of the sh
   **Sharpened** view; too much exaggerates paper grain, so raise *Remove specks under* to compensate.
 - **Two close lines merging into one?** Sharpen, and lower *Close gaps* to 0, because closing can
   re-bridge a gap that sharpening opened.
-- **Lines broken into pieces?** Raise *Close gaps* by 1–2.
+- **Straight lines split into segments?** Work through these in order:
+  1. Keep *Join lines through junctions* on. It rebuilds lines cut by crossings and T-junctions.
+     If pieces that are visibly one line still don't join, raise *Join if within* to 5–8°.
+  2. If the line has real breaks in the scan, set *Bridge gaps up to* a little above the
+     largest gap (compare it with the image in the **Cleaned** view). Keep it below the spacing of
+     any dashed lines, or they'll become solid.
+  3. For hairline breaks, raise *Close gaps* by 1–2 instead. It works on the image, before tracing.
+  4. If a line changes weight partway (the **Overlay** colours change along it), it's split on
+     purpose. Move the *Medium* / *Heavy* thresholds if it shouldn't be.
 - **Dust or noise turning into short lines?** Raise *Remove specks under* and *Drop fragments under*.
 - **Little hooks or spikes at corners?** Raise *Remove spurs under*.
 - **Too many vertices on curves, or wobbly straight lines?** Raise *Simplify tolerance*.
@@ -135,7 +144,7 @@ SVG coordinates match the paper: y points down, origin at the top-left of the sh
   the linework as well as being exported as text.
 - **Ellipses** are exported as splines (with splines on) or as chains of arcs, not as
   `ELLIPSE` entities. Very small arcs (under about three simplified segments) stay as polylines.
-- **Dashed lines** become separate short segments. **Solid poché fills** are traced along their centerline.
+- **Dashed lines** become separate short segments (or solid lines if *Bridge gaps* is above the dash spacing). **Solid poché fills** are traced along their centerline.
 - Very dense hatching on large sheets is slower, because the skeleton walk is pure Python.
 
 ## Layout
