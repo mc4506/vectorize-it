@@ -101,3 +101,28 @@ def test_plan_outer_wall_is_one_closed_loop(plan):
     assert loops, [p.points.round().tolist() for p in heavy]
     off = vectorize(plan, Settings(ocr_enabled=False, join_junctions=False))
     assert len(r.paths) < len(off.paths) - 8
+
+
+def test_profile_cut_by_many_lines_keeps_its_shape():
+    """A shaped edge (a cornice flare) that many horizontal lines butt into is joined back
+    into one line, but its bends must survive: the small cleanups at each junction must not
+    add up to a single straight chord."""
+    img = canvas(400, 600)
+    prof = np.array([[400, 60], [430, 80], [440, 120], [441, 160], [436, 200], [430, 240], [430, 340]])
+    cv2.polylines(img, [prof.reshape(-1, 1, 2)], False, 0, 2, cv2.LINE_AA)
+    for y in range(70, 340, 18):
+        x = float(np.interp(y, prof[:, 1], prof[:, 0]))
+        cv2.line(img, (60, y), (int(round(x)), y), 0, 2, cv2.LINE_AA)
+    r = run(img)
+
+    from vectorize_it import curves as cv
+
+    pts = []  # the traced linework, curves sampled densely
+    for p in r.paths:
+        for a, b, k in cv.segments(p.points, p.closed, p.curves):
+            bz = cv.path_beziers(a, b, k) if k is not None else None
+            pts.append(cv._sample(bz, 64) if bz else np.linspace(a, b, max(2, int(np.hypot(*(b - a))))))
+    pts = np.vstack(pts)
+    # every bend of the profile is still on the traced linework (curves may round it a little)
+    for q in prof[1:-1].astype(float):
+        assert np.hypot(*(pts - q).T).min() < 2.5, q

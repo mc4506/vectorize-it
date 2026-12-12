@@ -243,6 +243,69 @@ def _open_form(P: np.ndarray, closed: bool) -> tuple[np.ndarray, int]:
     return Q, shift
 
 
+# ----------------------------------------------------------------------------- tangents
+
+
+def _extend_to_tangents(Q: np.ndarray, pieces: dict, raw: np.ndarray, vidx: np.ndarray, tol: float, width: float) -> None:
+    """Where an arc runs into a straight segment it is tangent to (an arch springing from
+    its jamb, a rounded corner), simplification puts the vertex somewhere along the curve,
+    so the arc stops short and the last bit of curve is drawn straight. Move that vertex
+    along the straight segment to the true tangent point and refit the arc. In place."""
+    ends = {j: i for i, (j, _) in pieces.items()}  # end vertex -> start vertex
+    last = len(Q) - 1
+
+    def pixels(a: int, b: int) -> np.ndarray:
+        return raw[a : b + 1] if a <= b else raw[b : a + 1][::-1]
+
+    def nearest(p: np.ndarray) -> int:
+        return int(np.argmin(np.hypot(*(raw - p).T)))
+
+    for i in sorted(pieces):
+        j, arc = pieces[i]
+        if not isinstance(arc, Arc):
+            continue
+        # (moving end, its straight neighbour, the fixed end)
+        sides = []
+        if j < last and j not in pieces:
+            sides.append((j, j + 1, i))
+        if i > 0 and i not in ends:
+            sides.append((i, i - 1, j))
+        for v, w, fixed in sides:
+            u = Q[w] - Q[v]
+            L = float(np.hypot(*u))
+            if L < 1e-9:
+                continue
+            u = u / L
+            cur = arc
+            for _ in range(3):  # the tangent point moves as the arc is refitted
+                c = cur.center
+                # the straight must be tangent to the circle (centre at one radius from it)
+                off = abs(float(u[0] * (c[1] - Q[v][1]) - u[1] * (c[0] - Q[v][0])))
+                if abs(off - cur.radius) > 2 * tol:
+                    break
+                s = float(np.dot(c - Q[v], u))  # foot of the perpendicular from the centre
+                if s <= 0.5 * tol or s >= L - max(2 * tol, width):
+                    break
+                T = Q[v] + s * u
+                a, b = (fixed, v) if fixed < v else (v, fixed)
+                pa, pb = (Q[a], T) if fixed < v else (T, Q[b])
+                seg = pixels(vidx[fixed], nearest(T))
+                trim = 0.75 * width + 1.0
+                keep = (np.hypot(*(seg - Q[fixed]).T) > trim) & (np.hypot(*(seg - T).T) > trim)
+                seg = seg[keep] if keep.sum() >= max(5, len(seg) // 3) else seg
+                chord = float(np.hypot(*(pb - pa)))
+                new = _arc_ok(fit_arc(pa, pb, seg), chord, tol)
+                if new is None:
+                    break
+                Q[v] = T
+                vidx[v] = nearest(T)
+                L -= s
+                cur = new
+            if cur is not arc:
+                pieces[i] = (j, cur)
+                arc = cur
+
+
 # ----------------------------------------------------------------------------- driver
 
 
@@ -257,6 +320,7 @@ def fit_curves(P: np.ndarray, closed: bool, raw: np.ndarray, tol: float, splines
     tol = max(tol, 0.2 * width)
 
     Q, _ = _open_form(P, closed)
+    Q = Q.copy()  # arc ends may be moved (see _extend_to_tangents)
     raw_closed = closed
 
     # whole closed shape smooth: a circle?
@@ -344,6 +408,8 @@ def fit_curves(P: np.ndarray, closed: bool, raw: np.ndarray, tol: float, splines
 
     if not pieces:
         return P, closed, {}, None
+
+    _extend_to_tangents(Q, pieces, raw, vidx, tol, width)
 
     # rebuild: keep vertices not swallowed by a curve, record curve segments
     pts, curves = [], {}

@@ -54,6 +54,12 @@ Input: PNG, TIFF (including 1-bit and 16-bit), JPEG, BMP, or a PDF (first page, 
   automatically for thick strokes, whose centerline is less exact.
 - Thick-wall corners, which thinning rounds slightly, are not mistaken for arcs: a curve's
   radius must be clearly larger than the stroke width.
+- Arches and other curves that lines butt into are rejoined across those junctions first
+  (with *Join lines through junctions* on), so each ring is fitted as a whole rather than as
+  short pieces. At a fork, the piece that continues the curve's bend is preferred.
+- Where an arc runs into a straight line it's tangent to (an arch springing from its jamb, a
+  rounded corner), the arc is carried down to the true tangent point instead of stopping where
+  simplification happened to put a vertex.
 - Curve segments are excluded from squaring-up and from skew detection.
 - DXF output: `CIRCLE`, `ARC` (a path that is one arc), `LWPOLYLINE` with arc segments
   (bulges) when lines and arcs join, and `SPLINE` built through its fit points the way CAD

@@ -854,6 +854,23 @@ def _point_back(P: np.ndarray, dist: float) -> np.ndarray:
     return P[-1]
 
 
+def _end_heading(P: np.ndarray, skip: float, span: float) -> float | None:
+    """Outward heading (radians) of polyline P at P[0], allowing for its bend: the heading
+    over [skip, skip + span] from the end, extrapolated to the end using the turn relative to
+    the next span back. A piece too short for that gives its overall direction."""
+    L = _polylen(P)
+    if L < 1e-6:
+        return None
+    if L < skip + 2 * span:
+        d = P[0] - _point_back(P, min(L, skip + span))
+        return math.atan2(d[1], d[0]) if np.hypot(*d) > 1e-9 else None
+    d = _point_back(P, skip) - _point_back(P, skip + span)
+    d2 = _point_back(P, skip + span) - _point_back(P, skip + 2 * span)
+    th, th2 = math.atan2(d[1], d[0]), math.atan2(d2[1], d2[0])
+    turn = (th - th2 + math.pi) % (2 * math.pi) - math.pi
+    return th + turn * (skip + span / 2) / span
+
+
 def _smooth_joins(P: np.ndarray, closed: bool, marks, nw: dict[int, float], width: float, s: Settings) -> np.ndarray:
     """Pieces joined at a junction often meet with a small jog or hook inside the junction's
     ink blob. Around each join, drop the vertices near the junction point if they all lie
@@ -873,16 +890,27 @@ def _smooth_joins(P: np.ndarray, closed: bool, marks, nw: dict[int, float], widt
             b += 1
         if not closed and (a == 0 or b >= n - 1):
             continue  # the window reaches the end of the line: nothing to straighten to
-        A, B = P[(a - 1) % n], P[(b + 1) % n]
+        # straighten to the nearest vertices that are still kept, and check every vertex in
+        # between, including ones earlier joins dropped: a run of short pieces must not
+        # collapse, one harmless-looking step at a time, into a single chord
+        a -= 1
+        while (a % n) in drop and b - a < n - 1 and (a - 1 >= 0 or closed):
+            a -= 1
+        b += 1
+        while (b % n) in drop and b - a < n - 1 and (b + 1 < n or closed):
+            b += 1
+        if (a % n) in drop or (b % n) in drop:
+            continue
+        A, B = P[a % n], P[b % n]
         d = B - A
         L = float(np.hypot(*d))
         if L < 1e-9:
             continue
-        win = [k % n for k in range(a, b + 1)]
-        off = np.abs(d[0] * (P[win, 1] - A[1]) - d[1] * (P[win, 0] - A[0])) / L
-        t = ((P[win] - A) @ d) / (L * L)
+        span = [k % n for k in range(a + 1, b)]
+        off = np.abs(d[0] * (P[span, 1] - A[1]) - d[1] * (P[span, 0] - A[0])) / L
+        t = ((P[span] - A) @ d) / (L * L)
         if np.all(off <= tol) and np.all((t > 0) & (t < 1)):
-            drop.update(win)
+            drop.update(span)
     if not drop or n - len(drop) < (3 if closed else 2):
         return P
     return P[[k for k in range(n) if k not in drop]]
@@ -910,11 +938,25 @@ def join_chains(chains: list[_Chain], s: Settings, deg: dict[int, int], nw: dict
             node = c.a if which == 0 else c.b
             # direction of the line itself, skipping any hook inside the junction blob
             skip = min(0.6 * max(nw.get(node, 0.0), c.width) + 2.0, 0.3 * _polylen(c.pts))
-            d = _point_back(P, skip) - _point_back(P, skip + max(15.0, 2 * c.width))
+            span = max(15.0, 2 * c.width)
+            d = _point_back(P, skip) - _point_back(P, skip + span)
             n = float(np.hypot(*d))
             if n > 1e-9:
-                ends.append((ci, which, P[0], d / n, c.a if which == 0 else c.b))
+                # the end's own heading, allowing for the line's bend. Measured on the traced
+                # pixels where available: simplification cuts across curves, so the polyline's
+                # end segment can point well off the curve's real heading at the junction
+                R = c.raw if c.raw is not None and len(c.raw) > 4 else c.pts
+                R = R if which == 0 else R[::-1]
+                te = _end_heading(R, skip, max(12.0, 2 * c.width))
+                if te is None:
+                    te = math.atan2(d[1], d[0])
+                ends.append((ci, which, P[0], d / n, node, np.array([math.cos(te), math.sin(te)])))
 
+    def bend(i: int, j: int) -> float:
+        """How far (radians) end j is from continuing end i, curvature allowed for."""
+        return math.acos(max(-1.0, min(1.0, float(np.dot(ends[i][5], -ends[j][5])))))
+
+    paired: set[tuple[int, int]] = set()
     ends_node = {(e[0], e[1]): e[4] for e in ends}
     ends_pt = {(e[0], e[1]): e[2] for e in ends}
     cands = []  # (score, end index i, end index j, is_gap)
@@ -944,8 +986,8 @@ def join_chains(chains: list[_Chain], s: Settings, deg: dict[int, int], nw: dict
                 continue
             ok, L = facing(e1, e2, overlap)
             if ok and L <= min(radius(i), radius(j)):
-                straight = float(np.dot(e1[3], -e2[3]))
-                cands.append(((1.0 - straight) + L, i, j, L >= 0.5))
+                cands.append((bend(i, j) + L, i, j, L >= 0.5))
+                paired.add((min(i, j), max(i, j)))
 
     is_free = [e[4] is None or deg.get(e[4], 0) <= 1 for e in ends]
     if s.join_junctions:
@@ -957,6 +999,29 @@ def join_chains(chains: list[_Chain], s: Settings, deg: dict[int, int], nw: dict
         pair_up([k for k in range(len(ends)) if not is_free[k]], hub, overlap=float("inf"))
     if s.bridge_gaps_px > 0:
         pair_up([k for k in range(len(ends)) if is_free[k]], lambda k: s.bridge_gaps_px, overlap=1.0)
+    if s.join_junctions and s.curve_fit != "off":
+        # a curve (an arch ring, say) that other lines butt into is cut into short pieces
+        # that bend a little from one to the next: too little to be arcs on their own. At a
+        # junction, rejoin the two ends that clearly continue each other, so the curve can
+        # be fitted as a whole. Straighter continuations are paired first (lower score).
+        by_node = defaultdict(list)
+        for k, e in enumerate(ends):
+            if not is_free[k]:
+                by_node[e[4]].append(k)
+        max_bend = math.radians(CURVE_JOIN_DEG)
+        for ks in by_node.values():
+            if len(ks) < 3:
+                continue
+            dev = {(i, j): bend(i, j) for i in ks for j in ks if i < j}
+            for (i, j), b_ij in dev.items():
+                if b_ij > max_bend or (i, j) in paired:
+                    continue  # too bent, or already a straight candidate
+                if ends[i][0] == ends[j][0] or not same_weight(chains[ends[i][0]].width, chains[ends[j][0]].width):
+                    continue
+                # each must be the other's best continuation at this junction
+                if any(v < b_ij for (a, b_), v in dev.items() if (a, b_) != (i, j) and ({a, b_} & {i, j})):
+                    continue
+                cands.append((b_ij, i, j, False))
 
     partner: dict[tuple[int, int], tuple[int, int, bool]] = {}
     joins = bridges = 0
@@ -1074,6 +1139,7 @@ def extend_free_ends(c: _Chain, deg: dict[int, int]):
 # --------------------------------------------------------------------------- driver
 
 
+CURVE_JOIN_DEG = 30.0  # at a junction, curved pieces may bend this much from one to the next
 ENLARGE_AUTO_BELOW = 1600  # "auto" enlarges images whose long side is shorter than this...
 ENLARGE_AUTO_TARGET = 3000  # ...to about this long side
 ENLARGE_MAX_SIDE = 9000  # never enlarge beyond this (memory and time)

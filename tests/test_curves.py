@@ -58,10 +58,11 @@ def test_rounded_counter_is_lines_and_corner_arcs(arcs):
     counter = next(p for p in arcs.paths if p.closed and 140 < p.points[:, 0].min() < 170)
     corner = [k for k in counter.curves.values()]
     assert len(corner) == 4 and all(isinstance(k, cv.Arc) and abs(k.radius - 50) < 5 for k in corner)
-    # the long sides stay straight
+    # the long sides stay straight (450 x 250 box, r 50 corners: 350 and 150 between tangents)
     segs = list(cv.segments(counter.points, True, counter.curves))
-    long_straight = [1 for a, b, k in segs if k is None and math.hypot(*(b - a)) > 150]
+    long_straight = sorted(math.hypot(*(b - a)) for a, b, k in segs if k is None and math.hypot(*(b - a)) > 120)
     assert len(long_straight) == 4
+    assert all(abs(L - 150) < 12 for L in long_straight[:2]) and all(abs(L - 350) < 12 for L in long_straight[2:])
 
 
 def test_splines_only_when_asked(arcs, splines):
@@ -128,3 +129,54 @@ def test_pdf_with_curves(splines):
 def test_svg_path_data(splines):
     d = [cv.svg_d(p.points, p.closed, p.curves, p.circle) for p in splines.paths]
     assert any("C" in x for x in d) and any(x.count("a") == 2 for x in d)  # beziers + circle
+
+
+def make_arch(rings=(80, 90), bands=True, size=(500, 600)):
+    """Semicircular arch rings springing from vertical jambs; horizontal band lines butt
+    into the outer ring from both sides (they cut it into short pieces)."""
+    import cv2
+
+    H, W = size
+    img = np.full((H, W), 255, np.uint8)
+    cx, cy = 300, 300  # spring line y = 300
+    for r in rings:
+        cv2.ellipse(img, (cx, cy), (r, r), 0, 180, 360, 0, 2, cv2.LINE_AA)
+        for x in (cx - r, cx + r):
+            cv2.line(img, (x, cy), (x, 460), 0, 2, cv2.LINE_AA)
+    if bands:
+        R = max(rings)
+        for y in range(230, 300, 22):
+            dx = int(round(math.sqrt(R * R - (cy - y) ** 2)))
+            cv2.line(img, (20, y), (cx - dx, y), 0, 2, cv2.LINE_AA)
+            cv2.line(img, (cx + dx, y), (W - 20, y), 0, 2, cv2.LINE_AA)
+    return img
+
+
+@pytest.mark.parametrize("enlarge", ["1", "auto"])
+def test_arch_rings_are_arcs_down_to_the_springing(enlarge):
+    from vectorize_it.pipeline import Settings, vectorize
+
+    r = vectorize(make_arch(), Settings(ocr_enabled=False, enlarge=enlarge))
+    for R in (80, 90):
+        arcs = [(p, i, k) for p in r.paths for i, k in p.curves.items()
+                if isinstance(k, cv.Arc) and abs(k.radius - R) < 4]
+        # each ring: arcs covering ~180 degrees in all, centred on the springing line
+        assert arcs, f"no arc of radius {R}"
+        total = sum(abs(k.sweep) for _, _, k in arcs)
+        assert total > 165, (R, total, [round(k.sweep) for _, _, k in arcs])
+        for p, i, k in arcs:
+            assert abs(k.center[0] - 300) < 3 and abs(k.center[1] - 300) < 3
+            # the ring's arc ends at (or very near) the springing points
+            a, b = p.points[i], p.points[(i + 1) % len(p.points)]
+            ys = sorted([a[1], b[1]])
+            assert ys[1] > 300 - 8, (R, a.round(1).tolist(), b.round(1).tolist())
+
+
+def test_arch_outer_ring_is_joined_through_the_bands():
+    from vectorize_it.pipeline import Settings, vectorize
+
+    r = vectorize(make_arch(), Settings(ocr_enabled=False, enlarge="1"))
+    outer = [p for p in r.paths if any(isinstance(k, cv.Arc) and abs(k.radius - 90) < 4 for k in p.curves.values())]
+    assert len(outer) == 1  # one path: jamb, arc, jamb
+    p = outer[0]
+    assert np.ptp(p.points[:, 0]) > 170 and p.points[:, 1].max() > 450
