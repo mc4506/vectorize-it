@@ -1,9 +1,11 @@
-"""DXF and PDF writers. Pixel geometry -> real units (y flipped so the drawing is upright)."""
+"""DXF, PDF and SVG writers. Pixel geometry -> real units (DXF/PDF flip y so the drawing is
+upright; SVG, like the image, has y pointing down)."""
 
 from __future__ import annotations
 
 import io
 import math
+from xml.sax.saxutils import escape, quoteattr
 from dataclasses import dataclass
 
 import ezdxf
@@ -183,3 +185,83 @@ def to_pdf(res: Result, opt: OutputOptions, texts: list[TextItem] | None = None)
     c.showPage()
     c.save()
     return buf.getvalue()
+
+
+# ----------------------------------------------------------------------------- SVG
+
+PEN_MM = {"thin": 0.25, "medium": 0.35, "heavy": 0.50}  # same pens as the DXF layers
+
+
+def _svg_d(p, k: float, nd: int) -> str:
+    """Path data in output units: lines (L), true arcs (A), splines as cubic Beziers (C)."""
+    f = lambda v: f"{v[0] * k:.{nd}f} {v[1] * k:.{nd}f}"  # noqa: E731
+    out = ["M" + f(p.points[0])]
+    for a, b, curve in cv.segments(p.points, p.closed, p.curves):
+        if isinstance(curve, cv.Arc):
+            r = f"{curve.radius * k:.{nd}f}"
+            large = 1 if abs(curve.sweep) > 180 else 0
+            sweep = 1 if curve.sweep > 0 else 0  # SVG and image share y-down: same sense
+            out.append(f"A{r} {r} 0 {large} {sweep} " + f(b))
+        elif isinstance(curve, cv.Spline):
+            out.extend("C" + f(q[1]) + " " + f(q[2]) + " " + f(q[3]) for q in cv.spline_beziers(curve.fit))
+        else:
+            out.append("L" + f(b))
+    if p.closed:
+        out.append("Z")
+    return "".join(out)
+
+
+def to_svg(res: Result, opt: OutputOptions, texts: list[TextItem] | None = None) -> bytes:
+    """SVG at the scan's paper size in mm or inches (drawing scale is not applied, as in the
+    PDF). Each line weight and the text are separate layers (Inkscape layers; Illustrator
+    imports top-level groups as layers)."""
+    per_inch = 25.4 if opt.units == "mm" else 1.0
+    k = per_inch / opt.dpi  # output units per pixel
+    nd = 3 if opt.units == "mm" else 4
+    W, H = res.width * k, res.height * k
+    u = opt.units
+    pen = {w: (mm if u == "mm" else mm / 25.4) for w, mm in PEN_MM.items()}
+    num = lambda v: f"{v:.{nd}f}"  # noqa: E731
+
+    out = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        f'<svg xmlns="http://www.w3.org/2000/svg" '
+        f'xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" '
+        f'width="{num(W)}{u}" height="{num(H)}{u}" viewBox="0 0 {num(W)} {num(H)}">',
+        "<title>vectorize-it</title>",
+    ]
+    for weight in ("thin", "medium", "heavy"):
+        paths = [p for p in res.paths if p.weight == weight]
+        if not paths:
+            continue
+        name = LAYERS[weight][0]
+        out.append(
+            f'<g id="{name}" inkscape:groupmode="layer" inkscape:label="{name}" fill="none" '
+            f'stroke="#000" stroke-width="{num(pen[weight])}" stroke-linecap="round" stroke-linejoin="round">'
+        )
+        for p in paths:
+            if p.circle is not None:
+                (cx, cy), r = p.circle
+                out.append(f'<circle cx="{num(cx * k)}" cy="{num(cy * k)}" r="{num(r * k)}"/>')
+            else:
+                out.append(f'<path d="{_svg_d(p, k, nd)}"/>')
+        out.append("</g>")
+
+    items = res.texts if texts is None else texts
+    if items:
+        out.append(
+            f'<g id="{TEXT_LAYER}" inkscape:groupmode="layer" inkscape:label="{TEXT_LAYER}" '
+            f'font-family="Arial, Helvetica, sans-serif" fill="#000">'
+        )
+        for t in items:
+            bl = t.quad[3] * k
+            size = t.height * k / CAP
+            # textLength stretches the string to the scanned lettering's length
+            out.append(
+                f'<text transform="translate({num(bl[0])} {num(bl[1])}) rotate({t.angle_deg:.2f})" '
+                f'font-size="{num(size)}" textLength="{num(t.width * k)}" lengthAdjust="spacingAndGlyphs">'
+                f"{escape(t.text)}</text>"
+            )
+        out.append("</g>")
+    out.append("</svg>")
+    return ("\n".join(out) + "\n").encode("utf-8")

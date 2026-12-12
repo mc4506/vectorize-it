@@ -54,7 +54,8 @@
   .hint { color: var(--muted); font-size: 12px; line-height: 1.45; margin: 4px 0 0; }
   .scale { display: inline-flex; align-items: center; gap: 4px; }
   .scale input { width: 80px !important; }
-  .downloads { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+  .downloads { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-top: 12px; }
+  .downloads button { padding: 6px 4px; }
 
   #stats { padding: 12px 16px; color: var(--muted); line-height: 1.7; font-variant-numeric: tabular-nums; }
   #stats b { color: var(--text); font-weight: 600; }
@@ -250,10 +251,11 @@ function buildForm() {
       <option value="mm" ${output.units === "mm" ? "selected" : ""}>Millimetres</option>
       <option value="in" ${output.units === "in" ? "selected" : ""}>Inches</option></select></div>
     <div class="row"><label for="o_scale">Drawing scale</label><span class="scale">1 : <input type="number" id="o_scale" min="1" step="1" value="${output.scale}"></span></div>
-    <p class="hint">At 1:1 the DXF matches the paper. Enter the drawing's scale (e.g. 1:100) to get real-world dimensions in CAD.</p>
+    <p class="hint">At 1:1 the DXF matches the paper. Enter the drawing's scale (e.g. 1:100) to get real-world dimensions in CAD. PDF and SVG are always paper size.</p>
     <div class="downloads">
-      <button type="button" class="primary" id="dl_dxf" ${image ? "" : "disabled"}>Download DXF</button>
-      <button type="button" id="dl_pdf" ${image ? "" : "disabled"}>Download PDF</button>
+      <button type="button" class="primary" id="dl_dxf" ${image ? "" : "disabled"} title="For CAD: real-world size at the drawing scale">DXF</button>
+      <button type="button" id="dl_pdf" ${image ? "" : "disabled"} title="Vector PDF at paper size">PDF</button>
+      <button type="button" id="dl_svg" ${image ? "" : "disabled"} title="For Illustrator / Inkscape: paper size, one layer per line weight">SVG</button>
     </div>`;
   form.appendChild(fs);
   $("o_dpi").addEventListener("change", e => { output.dpi = parseFloat(e.target.value) || 300; showStats(); });
@@ -261,6 +263,7 @@ function buildForm() {
   $("o_scale").addEventListener("change", e => { output.scale = parseFloat(e.target.value) || 1; showStats(); });
   $("dl_dxf").addEventListener("click", () => download("dxf"));
   $("dl_pdf").addEventListener("click", () => download("pdf"));
+  $("dl_svg").addEventListener("click", () => download("svg"));
 }
 
 // ------------------------------------------------------------------ viewer

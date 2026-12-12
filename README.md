@@ -3,7 +3,7 @@
 Turns monochrome scans of architectural drawings into clean **centerline** vector drawings:
 each wall or line becomes a single editable polyline, not an outline. Lettering is read with
 **OCR** and exported as real, editable text. Exports **DXF** (for AutoCAD, Rhino, SketchUp,
-etc.) and **vector PDF**.
+etc.), **vector PDF** and **SVG** (for Illustrator, Inkscape, the web).
 
 It runs as a local web app. Drop in a scan, adjust the settings and watch the result update,
 then download.
@@ -96,8 +96,20 @@ leaf, is split at the change. The PDF draws each line at its measured width. Two
 
 Set **Scan resolution (DPI)**. It's read from the file when present; otherwise the default is 300.
 At **1 : 1** the DXF has the size of the paper. Enter the drawing's scale (e.g. **1 : 100**) to
-get real-world units: a wall that measures 10 mm on paper becomes 1000 mm in CAD. The PDF is
-always paper size.
+get real-world units: a wall that measures 10 mm on paper becomes 1000 mm in CAD. The PDF and
+SVG are always paper size.
+
+## Export formats
+
+| | DXF | PDF | SVG |
+|---|---|---|---|
+| Size | paper × drawing scale, mm or in | paper | paper, mm or in (`width`/`height` + `viewBox`) |
+| Layers | `VECTOR-THIN` / `-MEDIUM` / `-HEAVY`, `TEXT` | none | same names, as Inkscape layers (Illustrator imports top-level groups as layers) |
+| Line widths | layer lineweights 0.25 / 0.35 / 0.50 mm | each line's measured width | per-layer pens 0.25 / 0.35 / 0.50 mm |
+| Curves | `CIRCLE`, `ARC`, bulged `LWPOLYLINE`, `SPLINE` | Bézier curves | `<circle>`, true arc commands (`A`), Béziers for splines |
+| Text | `TEXT` (Arial), width factor matched | Helvetica, stretched to match | `<text>` (Arial/Helvetica), `textLength` matched to the scan |
+
+SVG coordinates match the paper: y points down, origin at the top-left of the sheet.
 
 ## Tuning tips
 
@@ -132,7 +144,7 @@ always paper size.
 vectorize_it/pipeline.py   raster → centerline geometry (all stages above)
 vectorize_it/curves.py     arc / circle / spline fitting and curve output helpers
 vectorize_it/ocr.py        OCR engines (Apple Vision / RapidOCR), tiling, glyph fitting
-vectorize_it/export.py     DXF / PDF writers, unit and scale conversion, text edits
+vectorize_it/export.py     DXF / PDF / SVG writers, unit and scale conversion, text edits
 vectorize_it/server.py     FastAPI app + `vectorize-it` command
 vectorize_it/static/       single-page UI (no build step)
 tests/                     synthetic plan generator + tests

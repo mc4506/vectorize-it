@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 from . import curves as cv
-from .export import OutputOptions, apply_text_edits, to_dxf, to_pdf
+from .export import OutputOptions, apply_text_edits, to_dxf, to_pdf, to_svg
 from .ocr import TextItem, available_engines, get_engine, run_ocr, warm_up
 from .pipeline import Result, Settings, load_image, sharpen, vectorize
 
@@ -204,6 +204,8 @@ def export(image_id: str, req: ExportRequest):
     texts = apply_text_edits(r.texts, req.text_edits)
     if req.format == "pdf":
         data, mime, ext = to_pdf(r, opt, texts), "application/pdf", "pdf"
+    elif req.format == "svg":
+        data, mime, ext = to_svg(r, opt, texts), "image/svg+xml", "svg"
     else:
         data, mime, ext = to_dxf(r, opt, texts), "application/dxf", "dxf"
     return Response(
